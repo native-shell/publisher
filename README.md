@@ -7,6 +7,7 @@ Release builds run on GitHub-hosted runners in this repository. Source tags belo
 | `nsh.yml` | longbridge/nsh | Six desktop archives, components, SDKs and installers in longbridge/nsh Releases |
 | `nsh-crates.yml` | longbridge/nsh | crates.io, including the separate GPUI workspace |
 | `gpui-kit.yml` | longbridge/gpui-kit | crates.io |
+| `release-gpui-shell.yml` | longbridge/gpui-kit | GPUI Shell binaries for macOS (arm64 and x86_64), Linux and Windows, checksums and installer in the GPUI Kit release |
 | `gpui-fast.yml` | longbridge/gpui-fast | crates.io after release validation |
 | `gpui-pre.yml` | longbridge/gpui-kit snapshot tooling | gpui-pre crates on crates.io, Mondays at 00:00 UTC |
 
@@ -28,6 +29,6 @@ For a manual release or retry, select the workflow under Actions here and enter 
 
 ## Credentials and cutover
 
-Set `CARGO_REGISTRY_TOKEN` here with publish access to the listed packages. Set `LONGBRIDGE_RELEASE_TOKEN` here with Contents write access to longbridge/nsh for draft releases, nightly tags and assets. The source repositories use `NATIVE_SHELL_DISPATCH_TOKEN` with Actions write access to this repository to dispatch workflows on main. Direct dispatch here uses the operator's GitHub access.
+Set `CARGO_REGISTRY_TOKEN` here with publish access to the listed packages. Set `LONGBRIDGE_RELEASE_TOKEN` here with Contents write access to longbridge/nsh for draft releases, nightly tags and assets, and Contents write access to longbridge/gpui-kit for Shell release assets and source tags. The source repositories use `NATIVE_SHELL_DISPATCH_TOKEN` with Actions write access to this repository to dispatch workflows on main. Direct dispatch here uses the operator's GitHub access.
 
 Configure these secrets, merge the publisher workflows, then merge the source forwarding workflows before creating the next tag. Coordinate the scheduled jobs so only one repository runs each nightly or snapshot publication during cutover.
