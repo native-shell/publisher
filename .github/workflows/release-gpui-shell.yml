@@ -1,0 +1,149 @@
+name: GPUI Kit · Release GPUI Shell binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: GPUI Kit release tag (e.g. v0.13.0)
+        required: true
+        type: string
+      source_sha:
+        description: Optional GPUI Kit commit to rebuild for an existing release
+        type: string
+      create_release:
+        description: Create the release for an existing source tag if needed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-shell-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  GH_REPO: longbridge/gpui-kit
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          git check-ref-format "refs/tags/$TAG"
+          [[ "$TAG" == v* ]]
+          if [[ "$CREATE_RELEASE" != true ]]; then
+            gh release view "$TAG" >/dev/null
+          fi
+          if [[ -n "$SOURCE_SHA" ]]; then
+            [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$CREATE_RELEASE" != true ]]
+          else
+            gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null
+          fi
+          sha=$(gh api "repos/$GH_REPO/commits/${SOURCE_SHA:-$TAG}" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: gpui-shell (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            run_on: macos-latest
+          - target: x86_64-apple-darwin
+            run_on: macos-latest
+          - target: x86_64-unknown-linux-gnu
+            run_on: ubuntu-latest
+          - target: x86_64-pc-windows-msvc
+            run_on: windows-latest
+    runs-on: ${{ matrix.run_on }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: longbridge/gpui-kit
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: ${{ matrix.target }}
+          cache: false
+      - name: Install system dependencies
+        if: ${{ matrix.run_on != 'windows-latest' }}
+        run: script/bootstrap
+      - name: Build
+        run: cargo build -p gpui-shell --release --locked --target ${{ matrix.target }}
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="gpui-shell-${TARGET}"
+          mkdir -p "dist/$name"
+          if [[ "${TARGET}" == *windows* ]]; then
+            cp "target/${TARGET}/release/gpui-shell.exe" "dist/$name/"
+          else
+            cp "target/${TARGET}/release/gpui-shell" "dist/$name/"
+          fi
+          cp crates/shell/README.md LICENSE-APACHE "dist/$name/"
+          cd dist
+          if [[ "${TARGET}" == *windows* ]]; then
+            7z a "$name.zip" "$name" > /dev/null
+            sha256sum "$name.zip" > "$name.zip.sha256"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+      - name: Stage installer
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cp website/public/shell/install.sh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-shell-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/install.sh
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gpui-shell-*
+          path: assets
+          merge-multiple: true
+      - name: Publish GPUI Shell assets
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          RECORD_SOURCE: ${{ inputs.source_sha != '' }}
+          CREATE_RELEASE: ${{ inputs.create_release }}
+        run: |
+          if [[ "$CREATE_RELEASE" == true ]] && ! gh release view "$TAG" >/dev/null; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes "" assets/*
+          else
+            gh release upload "$TAG" --clobber assets/*
+          fi
+          if [[ "$RECORD_SOURCE" == true ]]; then
+            ref="tags/shell-$TAG"
+            if gh api "repos/$GH_REPO/git/ref/$ref" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/$GH_REPO/git/refs/$ref" -f sha="$SHA" -F force=true
+            else
+              gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/$ref" -f sha="$SHA"
+            fi
+          fi
