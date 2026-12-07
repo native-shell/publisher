@@ -11,7 +11,7 @@ Release builds run on GitHub-hosted runners in this repository. Source tags belo
 | `gpui-fast.yml` | longbridge/gpui-fast | crates.io after release validation |
 | `gpui-pre.yml` | longbridge/gpui-kit snapshot tooling | gpui-pre crates on crates.io, Mondays at 00:00 UTC |
 
-Pushing a version tag to a source repository dispatches its workflow here. NSH tags dispatch both distribution and crate publication. All six platform builds must succeed before the stable draft is created in longbridge/nsh. Publish that draft there to refresh nightly and trigger the source repository's package automation. Nightly also runs at 18:30 UTC, skipping an unchanged source revision and the scheduled Wednesday release day in Singapore.
+Pushing a version tag to a source repository dispatches its workflow here. NSH tags dispatch both distribution and crate publication. All six platform builds must succeed before the stable draft is created in longbridge/nsh. Publish that draft there to refresh nightly and trigger the source repository's package automation. Publisher independently checks longbridge/nsh main every day at 18:30 UTC (02:30 the next day in Singapore). It builds a nightly whenever the current nightly tag points to a different commit or is absent.
 
 To build NSH main and inspect the artifacts without publishing, run:
 
