@@ -90,22 +90,41 @@ jobs:
         with:
           workspaces: target/release-workspace
 
-      - name: Check registry-only release dependencies
-        run: |
-          cargo check --manifest-path target/release-workspace/Cargo.toml --workspace --lib
-          cargo check --manifest-path target/release-workspace/Cargo.toml --workspace --lib --all-features
-
-      - name: Check Web backend
+      # Runs next to the checks and the rehearsal below (its own target
+      # directory, so it does not wait for their build lock) and is collected
+      # by "Finish Web backend check".
+      - name: Start Web backend check
         if: runner.os == 'Linux'
         run: |
+          # Resolve the lockfile once, before two Cargo runs start at once.
+          cargo generate-lockfile --manifest-path target/release-workspace/Cargo.toml
           rustup toolchain install nightly --profile minimal --target wasm32-unknown-unknown
-          cargo +nightly check --manifest-path target/release-workspace/Cargo.toml -p gpui-fast-web --lib --target wasm32-unknown-unknown
+          (
+            status=0
+            cargo +nightly check --manifest-path target/release-workspace/Cargo.toml \
+              -p gpui-fast-web --lib --target wasm32-unknown-unknown --target-dir target/web-check \
+              || status=$?
+            echo "$status" > "$RUNNER_TEMP/web-check.exit.tmp"
+            mv "$RUNNER_TEMP/web-check.exit.tmp" "$RUNNER_TEMP/web-check.exit"
+          ) > "$RUNNER_TEMP/web-check.log" 2>&1 &
+
+      # Default features are built by the rehearsal below, package by package.
+      - name: Check registry-only release dependencies
+        run: cargo check --manifest-path target/release-workspace/Cargo.toml --workspace --lib --all-features
 
       - name: Validate package contents and release order
         run: bun script/publish-release.ts
 
       - name: Rehearse publication without uploading
         run: bun script/publish-release.ts --dry-run
+
+      - name: Finish Web backend check
+        if: runner.os == 'Linux'
+        timeout-minutes: 30
+        run: |
+          while [[ ! -f "$RUNNER_TEMP/web-check.exit" ]]; do sleep 5; done
+          cat "$RUNNER_TEMP/web-check.log"
+          exit "$(cat "$RUNNER_TEMP/web-check.exit")"
 
       - name: Upload rehearsed crate archives
         if: runner.os == 'Linux'
@@ -183,4 +202,13 @@ jobs:
       - name: Publish in dependency order
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: bun script/publish-release.ts --publish
+        # No second build when the tag's script supports it: `validate` built
+        # these same prepared sources with `cargo publish --workspace --dry-run`
+        # (Linux and Windows) in this run. Older tags publish with verification.
+        run: |
+          usage="$(bun script/publish-release.ts --help)"
+          if [[ "$usage" == *--no-verify* ]]; then
+            bun script/publish-release.ts --publish --no-verify
+          else
+            bun script/publish-release.ts --publish
+          fi
