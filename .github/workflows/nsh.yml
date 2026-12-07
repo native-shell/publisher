@@ -68,17 +68,18 @@ jobs:
           # The iOS runtimes need Xcode, and are built for the simulator and
           # Mac Catalyst of this machine's processor (`ios_sdk` is the oldest
           # SDK it accepts); the device runner and the embedding SDK come from
-          # Apple silicon alone, as Xcode 26 does not run on Intel Macs. The
-          # macOS runtime is built for this machine. Xcode's iOS 26+ SDK opts
-          # apps into the system's Liquid Glass appearance (deployment stays
-          # 15); an Intel Mac's last Xcode, 16.4, has the iOS 18 SDK, and its
-          # simulators run iOS 18 at most.
+          # Apple silicon alone, as Xcode 27 does not run on Intel Macs. The
+          # macOS runtime is built for this machine. Xcode's iOS 27+ SDK opts
+          # apps into the system's Liquid Glass appearance and the full inner
+          # screen of a foldable iPhone (deployment stays 15); an Intel Mac's
+          # last Xcode, 16.4, has the iOS 18 SDK, and its simulators run iOS
+          # 18 at most.
           # Apple silicon's macOS runner comes with its link kit (#1644), as
           # x86_64 Windows' below.
           - name: macos-arm64
-            os: macos-26
+            os: xcode-27
             embed: ios
-            ios_sdk: 26
+            ios_sdk: 27
           - name: macos-x86_64
             os: macos-15-intel
             ios_sdk: 18
