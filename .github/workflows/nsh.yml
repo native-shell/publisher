@@ -52,7 +52,7 @@ jobs:
           build=true
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             nightly=$(gh api "repos/$GH_REPO/commits/nightly" --jq .sha 2>/dev/null || true)
-            if [[ "$nightly" == "$sha" || "$(TZ=Asia/Singapore date +%u)" == 3 ]]; then build=false; fi
+            if [[ "$nightly" == "$sha" ]]; then build=false; fi
           fi
           echo "ref=$sha" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
