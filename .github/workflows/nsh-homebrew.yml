@@ -1,0 +1,101 @@
+name: NSH · Update Homebrew tap
+
+# Writes longbridge/homebrew-tap Formula/nsh.rb for a published stable NSH
+# release. nsh.yml calls it when longbridge/nsh dispatches after a release is
+# published; run it by hand to retry. Formula generation, checksum checks and
+# the no-downgrade guard come from longbridge/nsh .github/packages at main, so
+# a rerun for an older tag never replaces a newer formula.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Published stable release tag; empty: latest"
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published stable release tag (e.g. v0.8.1); empty: latest"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  homebrew:
+    name: Update Homebrew tap
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: nsh-homebrew-tap
+      cancel-in-progress: false
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      NSH_REPO: longbridge/nsh
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check tap credentials
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
+            echo "::error::Set the HOMEBREW_TAP_TOKEN secret here with Contents write access to longbridge/homebrew-tap."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v6
+        with:
+          repository: longbridge/nsh
+          persist-credentials: false
+
+      - name: Test formula generation
+        run: python3 -m unittest discover -s .github/packages -v
+
+      # formula.sh refuses drafts and prereleases through homebrew.py.
+      - name: Generate the formula and verify both release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: GITHUB_REPOSITORY="$NSH_REPO" .github/packages/formula.sh "$TAG"
+
+      # Before the tap token is checked out: the release's own binaries run here.
+      - name: Install and test the generated formula on Linux
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew tap-new --no-git longbridge/tap
+          if brew commands --quiet | grep -qx trust; then brew trust longbridge/tap; fi
+          cp formula/nsh.rb "$(brew --repository)/Library/Taps/longbridge/homebrew-tap/Formula/nsh.rb"
+          brew install --formula longbridge/tap/nsh
+          brew test longbridge/tap/nsh
+
+      - uses: actions/checkout@v6
+        with:
+          repository: longbridge/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update the formula without downgrading
+        run: |
+          python3 .github/packages/homebrew.py --release formula/release.json \
+            --sums formula/sums --repository "$NSH_REPO" \
+            --current homebrew-tap/Formula/nsh.rb --output nsh.rb
+          cmp formula/nsh.rb nsh.rb
+          cp nsh.rb homebrew-tap/Formula/nsh.rb
+          version=$(jq -r .tagName formula/release.json)
+          cd homebrew-tap
+          git add Formula/nsh.rb
+          if git diff --cached --quiet; then
+            echo "the formula is already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "nsh $version" \
+            -m "Written by https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          git push
