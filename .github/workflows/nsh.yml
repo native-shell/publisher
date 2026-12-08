@@ -165,6 +165,16 @@ jobs:
           fail_on_unmatched_files: true
           files: assets/*
 
+  # longbridge/nsh dispatches a nightly when a stable release is published
+  # there; that is also when the Homebrew tap moves to the latest stable. The
+  # scheduled nightly leaves the tap alone. Reruns are harmless: an unchanged
+  # formula is not committed and an older one is refused.
+  homebrew:
+    name: Homebrew tap
+    if: github.event_name == 'workflow_dispatch' && inputs.nightly
+    uses: ./.github/workflows/nsh-homebrew.yml
+    secrets: inherit
+
   # The nightly replaces the previous one: its release and its tag are
   # deleted and made again at the new commit, the assets under the same
   # names. `gh release create` uploads them to a draft and publishes it
