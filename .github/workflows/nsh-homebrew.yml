@@ -43,10 +43,10 @@ jobs:
     steps:
       - name: Check tap credentials
         env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          LONGBRIDGE_RELEASE_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
         run: |
-          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
-            echo "::error::Set the HOMEBREW_TAP_TOKEN secret here with Contents write access to longbridge/homebrew-tap."
+          if [[ -z "$LONGBRIDGE_RELEASE_TOKEN" ]]; then
+            echo "::error::Set the LONGBRIDGE_RELEASE_TOKEN secret here; it needs Contents write access to longbridge/homebrew-tap."
             exit 1
           fi
 
@@ -77,7 +77,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: longbridge/homebrew-tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          token: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
           path: homebrew-tap
 
       - name: Update the formula without downgrading
