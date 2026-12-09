@@ -190,6 +190,17 @@ jobs:
           tag=$(gh release view --repo longbridge/nsh --json tagName -q .tagName)
           gh api repos/longbridge/nsh-mcp/dispatches -f event_type=nsh-release -f "client_payload[tag]=$tag"
 
+  # Same trigger: put the new release's documentation at the root of nsh.dev
+  # (nsh-website.yml, this repository's Pages).
+  website:
+    name: Website
+    if: github.event_name == 'workflow_dispatch' && inputs.nightly
+    uses: ./.github/workflows/nsh-website.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
   # The nightly replaces the previous one: its release and its tag are
   # deleted and made again at the new commit, the assets under the same
   # names. `gh release create` uploads them to a draft and publishes it

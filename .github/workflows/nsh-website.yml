@@ -1,0 +1,161 @@
+name: NSH · Website
+
+# Builds nsh.dev from longbridge/nsh and deploys it to this repository's
+# GitHub Pages (custom domain nsh.dev, from website/public/CNAME). Moved here
+# from longbridge/nsh's website.yml so publication no longer queues behind the
+# longbridge organization's CI or gets cancelled by every new push to main;
+# longbridge/nsh keeps that workflow for pull request checks only, which also
+# run the browser test suites this one does not repeat.
+#
+# Every version of the site is built (`website/scripts/versions.js`): the
+# latest release at /, main at /versions/main, earlier releases at
+# /versions/<tag>. Triggers: a published stable release (nsh.yml calls this
+# after its post-release nightly), a daily refresh of main's pages, the App
+# Stories catalog (longbridge/nsh-showcases dispatches `nsh-website`), and by
+# hand.
+
+on:
+  schedule:
+    # 22:00 UTC / 06:00 Singapore time, before the working day.
+    - cron: "0 22 * * *"
+  repository_dispatch:
+    types: [nsh-website]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "longbridge/nsh ref whose site and tooling build the pages"
+        default: main
+  workflow_call:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer request waits instead of cancelling, so
+# the latest state always ends up published.
+concurrency:
+  group: nsh-website
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_WEB_LTO: "fat"
+  CARGO_PROFILE_WEB_CODEGEN_UNITS: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      # longbridge/nsh at the workspace root: the site's scripts and the
+      # composite cargo action expect its layout.
+      - uses: actions/checkout@v6
+        with:
+          repository: longbridge/nsh
+          ref: ${{ inputs.ref || 'main' }}
+          # The releases' tags and content (`website/scripts/versions.js`).
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install clang and LLVM
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libclang-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+          no-cache: true
+
+      - name: Cargo
+        uses: ./.github/actions/cargo
+        with:
+          cache: website
+
+      - name: Check out the App Stories catalog
+        uses: actions/checkout@v6
+        with:
+          repository: longbridge/nsh-showcases
+          ref: main
+          path: .showcases
+          persist-credentials: false
+
+      - name: Install the catalog's dependencies
+        working-directory: .showcases
+        run: bun install --frozen-lockfile
+
+      - name: Install website dependencies
+        working-directory: website
+        run: bun install
+
+      - name: Build website
+        working-directory: website
+        env:
+          NSH_REQUIRE_PLAY: "1"
+          NSH_REQUIRE_SHOWCASES: "1"
+          SHOWCASES_DIR: ${{ github.workspace }}/.showcases
+          AR_wasm32_unknown_unknown: llvm-ar
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun run build
+
+      - name: Test website
+        working-directory: website
+        env:
+          SHOWCASES_DIR: ${{ github.workspace }}/.showcases
+        run: bun run test
+
+      - name: Restore the releases' builds
+        uses: actions/cache/restore@v4
+        with:
+          path: website/.versions
+          key: nsh-website-versions-${{ github.run_id }}
+          restore-keys: nsh-website-versions-
+
+      - name: Take the machine translations
+        run: |
+          git clone --depth=1 https://github.com/native-shell/nsh-website-translates website/translations
+          rm -rf website/translations/.git
+
+      - name: Build every version
+        working-directory: website
+        env:
+          NSH_REQUIRE_SHOWCASES: "1"
+          SHOWCASES_DIR: ${{ github.workspace }}/.showcases
+          AR_wasm32_unknown_unknown: llvm-ar
+          NSH_REQUIRE_RELEASES: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/versions.js
+
+      - name: Save the releases' builds
+        uses: actions/cache/save@v4
+        with:
+          path: website/.versions
+          key: nsh-website-versions-${{ github.run_id }}
+
+      - name: Check that nsh.dev stays the custom domain
+        run: grep -qx 'nsh.dev' website/dist/CNAME
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
