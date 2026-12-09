@@ -175,6 +175,21 @@ jobs:
     uses: ./.github/workflows/nsh-homebrew.yml
     secrets: inherit
 
+  # Same trigger as the tap: tell longbridge/nsh-mcp to serve the new stable
+  # release (its Sync NSH workflow listens for `nsh-release`).
+  nsh-mcp:
+    name: Notify nsh-mcp
+    if: github.event_name == 'workflow_dispatch' && inputs.nightly
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch nsh-release to longbridge/nsh-mcp
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+        run: |
+          tag=$(gh release view --repo longbridge/nsh --json tagName -q .tagName)
+          gh api repos/longbridge/nsh-mcp/dispatches -f event_type=nsh-release -f "client_payload[tag]=$tag"
+
   # The nightly replaces the previous one: its release and its tag are
   # deleted and made again at the new commit, the assets under the same
   # names. `gh release create` uploads them to a draft and publishes it
