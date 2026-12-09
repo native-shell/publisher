@@ -5,6 +5,8 @@ Release builds run on GitHub-hosted runners in this repository. Source tags belo
 | Workflow | Source | Destination |
 | --- | --- | --- |
 | `nsh.yml` | longbridge/nsh | Six desktop archives, components, SDKs and installers in longbridge/nsh Releases |
+| `nsh-web-play.yml` | longbridge/nsh | `nsh-web-play.tar.gz`, a stable release's WebAssembly player, in its longbridge/nsh Release (called by `nsh.yml`) |
+| `nsh-website.yml` | longbridge/nsh | nsh.dev on this repository's GitHub Pages: every release from v0.2.0 and main; the version menu lists main and the newest patch of each minor from v0.5 |
 | `nsh-homebrew.yml` | longbridge/nsh | `Formula/nsh.rb` in longbridge/homebrew-tap for the latest published stable release |
 | `nsh-crates.yml` | longbridge/nsh | crates.io, including the separate GPUI workspace |
 | `gpui-kit.yml` | longbridge/gpui-kit | crates.io |
@@ -13,6 +15,8 @@ Release builds run on GitHub-hosted runners in this repository. Source tags belo
 | `gpui-pre.yml` | longbridge/gpui-kit snapshot tooling | gpui-pre crates on crates.io, Mondays at 00:00 UTC |
 
 Pushing a version tag to a source repository dispatches its workflow here. NSH tags dispatch both distribution and crate publication. All six platform builds must succeed before the stable draft is created in longbridge/nsh. Publish that draft there to refresh nightly and update the Homebrew tap: the source repository dispatches `nsh.yml` with `nightly`, which also runs `nsh-homebrew.yml`. To retry the tap alone, run `gh workflow run nsh-homebrew.yml -R native-shell/publisher -f tag=vX.Y.Z`. Publisher independently checks longbridge/nsh main every day at 18:30 UTC (02:30 the next day in Singapore). It builds a nightly whenever the current nightly tag points to a different commit or is absent.
+
+nsh.dev never builds a release's WebAssembly player: it unpacks the `nsh-web-play.tar.gz` published with the release, so a site change only rebuilds pages. To attach the player to a release that lacks it, run `gh workflow run nsh-web-play.yml -R native-shell/publisher -f tag=vX.Y.Z -f upload=true`.
 
 To build NSH main and inspect the artifacts without publishing, run:
 

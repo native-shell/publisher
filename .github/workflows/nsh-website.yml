@@ -8,11 +8,15 @@ name: NSH · Website
 # run the browser test suites this one does not repeat.
 #
 # Every version of the site is built (`website/scripts/versions.js`): the
-# latest release at /, main at /versions/main, earlier releases at
-# /versions/<tag>. Triggers: a published stable release (nsh.yml calls this
-# after its post-release nightly), a daily refresh of main's pages, the App
-# Stories catalog (longbridge/nsh-showcases dispatches `nsh-website`), and by
-# hand.
+# latest release at /, main at /versions/main, earlier releases (from v0.2.0)
+# at /versions/<tag>; the version menu lists main and the newest patch of each
+# minor from v0.5, the others stay published for their links. A release's
+# WebAssembly player is not built here: it is published with the release
+# (`nsh-web-play.tar.gz`, nsh-web-play.yml) and unpacked for its pages, so a
+# change to the site rebuilds only the pages. Triggers: a published stable
+# release (nsh.yml calls this after its post-release nightly), a daily refresh
+# of main's pages, the App Stories catalog (longbridge/nsh-showcases
+# dispatches `nsh-website`), and by hand.
 
 on:
   schedule:
@@ -50,9 +54,9 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # A cold cache builds every release's WebAssembly player (up to 20
-    # `cargo xtask web` runs), which takes well over three hours once.
-    timeout-minutes: 350
+    # Main's WebAssembly player and every version's pages; a release whose
+    # player is not on its release yet adds a `cargo xtask web` of its own.
+    timeout-minutes: 120
     steps:
       # longbridge/nsh at the workspace root: the site's scripts and the
       # composite cargo action expect its layout.
@@ -126,6 +130,33 @@ jobs:
           git clone --depth=1 https://github.com/native-shell/nsh-website-translates website/translations
           rm -rf website/translations/.git
 
+      # Each release's player, from its release (nsh-web-play.yml), where
+      # `versions.js` takes it instead of building it.
+      - name: Take the releases' players
+        working-directory: website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh release list --repo longbridge/nsh --exclude-drafts --exclude-pre-releases \
+              --limit 200 --json tagName --jq '.[].tagName' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
+            awk -F '[v.]' '$2 > 0 || $3 >= 2' || true)
+          for tag in $tags; do
+            play=.versions/$tag/play
+            [[ -f $play/index.html ]] && continue
+            dir=$(mktemp -d)
+            if gh release download "$tag" --repo longbridge/nsh --dir "$dir" \
+                --pattern nsh-web-play.tar.gz --pattern nsh-web-play.tar.gz.sha256; then
+              (cd "$dir" && sha256sum -c nsh-web-play.tar.gz.sha256)
+              rm -rf "$play" && mkdir -p "$play"
+              tar -xzf "$dir/nsh-web-play.tar.gz" -C "$play"
+              echo "$tag: player from the release"
+            else
+              echo "::warning::$tag has no nsh-web-play.tar.gz; building its player here (attach it with nsh-web-play.yml)"
+            fi
+            rm -rf "$dir"
+          done
+
       - name: Build every version
         working-directory: website
         env:
@@ -136,7 +167,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun scripts/versions.js
 
-      # Also after a failure or timeout, so the players already built are kept
+      # Also after a failure or timeout, so the pages already built are kept
       # and the next run continues instead of starting cold again.
       - name: Save the releases' builds
         if: always()

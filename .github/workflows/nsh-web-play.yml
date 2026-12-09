@@ -1,0 +1,95 @@
+name: NSH · Web player
+
+# Builds a release's WebAssembly player and demos (`cargo xtask web` at the
+# tag, `website/public/play`) as `nsh-web-play.tar.gz`. nsh.yml calls it for
+# every stable tag, and the archive goes into the release with the platform
+# archives. nsh-website.yml unpacks it for that release's pages at
+# /versions/<tag>, so the site never builds a release's WebAssembly again.
+#
+# Run it by hand with `upload` to attach the archive to a release that was
+# published without it:
+#
+#   gh workflow run nsh-web-play.yml -R native-shell/publisher -f tag=v0.8.1 -f upload=true
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "longbridge/nsh commit to build"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.8.1)"
+        required: true
+        type: string
+      upload:
+        description: "Attach the archive to the release, replacing one already there"
+        required: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_WEB_LTO: "fat"
+  CARGO_PROFILE_WEB_CODEGEN_UNITS: "1"
+  AR_wasm32_unknown_unknown: llvm-ar
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: longbridge/nsh
+          ref: ${{ inputs.ref || inputs.tag }}
+          persist-credentials: false
+
+      - name: Install clang and LLVM
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libclang-dev
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+          no-cache: true
+
+      # The toolchain's own Cargo, as `website/scripts/versions.js` runs a
+      # release's xtask: no huacnlee/cargo, whose target directory differs.
+      - name: Build the player
+        run: |
+          "$(rustup which cargo)" xtask web
+          test -f website/public/play/index.html
+
+      - name: Pack the player
+        run: |
+          mkdir -p assets
+          tar -czf assets/nsh-web-play.tar.gz -C website/public/play .
+          (cd assets && sha256sum nsh-web-play.tar.gz > nsh-web-play.tar.gz.sha256)
+          ls -l assets
+
+      # nsh.yml's release job takes every `nsh-*` artifact into the release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nsh-web-play
+          path: assets/*
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: inputs.upload
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: gh release upload "$TAG" assets/* --clobber --repo longbridge/nsh

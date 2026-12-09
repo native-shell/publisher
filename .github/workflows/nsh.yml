@@ -112,9 +112,19 @@ jobs:
       shared: ${{ matrix.shared == true }}
       gnullvm: ${{ matrix.gnullvm == true }}
 
+  # A stable release's WebAssembly player, published with it so nsh.dev's
+  # page of this version never builds it again (nsh-website.yml).
+  web:
+    name: Web player
+    needs: plan
+    if: inputs.tag != ''
+    uses: ./.github/workflows/nsh-web-play.yml
+    with:
+      ref: ${{ needs.plan.outputs.ref }}
+
   release:
     name: Release
-    needs: [plan, dist]
+    needs: [plan, dist, web]
     if: inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
@@ -139,6 +149,10 @@ jobs:
               exit 1
             }
           done
+          [[ -e assets/nsh-web-play.tar.gz ]] || {
+            echo "::error::nsh-web-play is missing"
+            exit 1
+          }
 
       # The installers go with the archives they download, and Scoop installs
       # from the manifest attached to the latest release:
