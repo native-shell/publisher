@@ -50,7 +50,9 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # A cold cache builds every release's WebAssembly player (up to 20
+    # `cargo xtask web` runs), which takes well over three hours once.
+    timeout-minutes: 350
     steps:
       # longbridge/nsh at the workspace root: the site's scripts and the
       # composite cargo action expect its layout.
@@ -134,7 +136,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun scripts/versions.js
 
+      # Also after a failure or timeout, so the players already built are kept
+      # and the next run continues instead of starting cold again.
       - name: Save the releases' builds
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: website/.versions
