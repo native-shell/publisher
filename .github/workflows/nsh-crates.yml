@@ -49,7 +49,9 @@ jobs:
             exit 1
           fi
           # The `nsh-*` dependencies must ask for the version being published.
-          if grep -E '^nsh-[a-z-]+ = \{' Cargo.toml crates/gpui/Cargo.toml | grep -v "version = \"$version\""; then
+          # `[patch.*]` entries are path-only overrides and are not published.
+          if awk 'FNR == 1 { skip = 0 } /^\[/ { skip = ($0 ~ /^\[patch/) } !skip && /^nsh-[a-z-]+ = \{/' \
+              Cargo.toml crates/gpui/Cargo.toml | grep -v "version = \"$version\""; then
             echo "::error::Set version = \"$version\" on the nsh-* entries of [workspace.dependencies] above"
             exit 1
           fi
