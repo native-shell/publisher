@@ -12,7 +12,6 @@ Release builds run on GitHub-hosted runners in this repository. Source tags belo
 | `gpui-kit.yml` | longbridge/gpui-kit | crates.io |
 | `release-gpui-shell.yml` | longbridge/gpui-kit | GPUI Shell binaries for macOS (arm64 and x86_64), Linux and Windows, checksums and installer in the GPUI Kit release |
 | `gpui-fast.yml` | longbridge/gpui-fast | crates.io after release validation |
-| `gpui-pre.yml` | longbridge/gpui-kit snapshot tooling | gpui-pre crates on crates.io, Mondays at 00:00 UTC |
 
 Pushing a version tag to a source repository dispatches its workflow here. NSH tags dispatch both distribution and crate publication. All six platform builds must succeed before the stable draft is created in longbridge/nsh. Publish that draft there to refresh nightly and update the Homebrew tap: the source repository dispatches `nsh.yml` with `nightly`, which also runs `nsh-homebrew.yml`. To retry the tap alone, run `gh workflow run nsh-homebrew.yml -R native-shell/publisher -f tag=vX.Y.Z`. Publisher independently checks longbridge/nsh main every day at 18:30 UTC (02:30 the next day in Singapore). It builds a nightly whenever the current nightly tag points to a different commit or is absent.
 
