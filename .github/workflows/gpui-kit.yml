@@ -28,3 +28,8 @@ jobs:
       - run: script/publish-crates
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  website:
+    needs: publish
+    uses: ./.github/workflows/gpui-kit-website.yml
+    secrets: inherit

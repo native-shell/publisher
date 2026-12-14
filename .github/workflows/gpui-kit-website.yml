@@ -1,0 +1,36 @@
+name: GPUI Kit · Website
+
+# Publishes gpui-kit.com after a GPUI Kit release. The site is GitHub Pages of
+# longbridge/gpui-kit (custom domain gpui-kit.com), and actions/deploy-pages
+# only deploys to the repository running the workflow, so the build stays in
+# longbridge/gpui-kit's release-website.yml; this workflow starts it. That
+# workflow used to start only when gpui-kit's own "Release Crate" workflow
+# finished, which no longer runs since crates are published from here
+# (gpui-kit.yml calls this after publishing). Run it by hand to republish.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "longbridge/gpui-kit ref whose site is built"
+        default: main
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start Release Website in longbridge/gpui-kit
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+          REF: ${{ inputs.ref || 'main' }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Set the LONGBRIDGE_RELEASE_TOKEN secret here; it needs Actions write access to longbridge/gpui-kit."
+            exit 1
+          fi
+          gh workflow run release-website.yml -R longbridge/gpui-kit --ref "$REF"
+          echo "Started: https://github.com/longbridge/gpui-kit/actions/workflows/release-website.yml"
