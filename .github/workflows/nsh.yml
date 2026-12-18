@@ -14,6 +14,10 @@ on:
         description: "Publish the latest main as the nightly release"
         required: false
         type: boolean
+      crates-dry-run:
+        description: "With a tag: package and verify the crates, upload nothing"
+        required: false
+        type: boolean
 
 permissions:
   contents: read
@@ -178,6 +182,21 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: assets/*
+
+  # Release order: binaries → draft Release (above) → crates.io (here) →
+  # the release manager writes the notes and publishes the draft by hand.
+  # Publishing crates first let a version reach crates.io that the release
+  # had not built yet (longbridge/nsh#6719).
+  crates:
+    name: Crates
+    needs: [plan, release]
+    if: inputs.tag != ''
+    uses: ./.github/workflows/nsh-crates.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+      ref: ${{ needs.plan.outputs.ref }}
+      dry-run: ${{ inputs.crates-dry-run == true }}
+    secrets: inherit
 
   # longbridge/nsh dispatches a nightly when a stable release is published
   # there; that is also when the Homebrew tap moves to the latest stable. The
