@@ -12,6 +12,24 @@ on:
         required: false
         type: boolean
         default: false
+  # nsh.yml calls this after the draft Release holds every platform's
+  # binaries, so crates.io never gets a version the release has not built.
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      ref:
+        description: "Commit the release built; defaults to the tag"
+        required: false
+        type: string
+      dry-run:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      CARGO_REGISTRY_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -39,7 +57,7 @@ jobs:
         with:
           repository: longbridge/nsh
           persist-credentials: false
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ inputs.ref || format('refs/tags/{0}', env.TAG) }}
 
       - name: Check the version
         run: |

@@ -23,7 +23,9 @@ To build NSH main and inspect the artifacts without publishing, run:
 gh workflow run nsh.yml -R native-shell/publisher
 ```
 
-To rehearse an existing NSH crate release, run:
+An NSH tag releases in this order inside `nsh.yml`: every platform's binaries, then the draft Release with them in longbridge/nsh, then the crates (`nsh-crates.yml`, called as a job), and last the release manager writes the notes and publishes the draft. Set `crates-dry-run` on a manual `nsh.yml` run to rehearse the whole order without uploading crates.
+
+To rehearse only the crates of an existing NSH tag, run:
 
 ```sh
 gh workflow run nsh-crates.yml -R native-shell/publisher -f tag=vX.Y.Z -f dry-run=true
