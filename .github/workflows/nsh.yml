@@ -116,6 +116,75 @@ jobs:
       shared: ${{ matrix.shared == true }}
       gnullvm: ${{ matrix.gnullvm == true }}
 
+  # Warm-build kits (longbridge/nsh `crates/nsh-cli/src/rust_app/kit.rs`):
+  # each host's crates.io sources and built dev-profile dependencies of the
+  # shared nshm workspace, made by this release's own `nsh` so its kit id
+  # (version, commit, triple) matches. An app's first build of a Rust nshm
+  # then compiles only its own crates. Optional: a host without a kit
+  # builds as before, so a failed kit never holds the release.
+  kit:
+    name: kit (${{ matrix.name }})
+    needs: [plan, dist]
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-24.04
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+          - name: macos-arm64
+            os: macos-15
+          - name: windows-x86_64
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nsh-${{ matrix.name }}
+          path: dist
+
+      - name: Install nsh
+        run: |
+          cd dist
+          if [[ -e nsh-${{ matrix.name }}.zip ]]; then
+            7z x -y -bd nsh-${{ matrix.name }}.zip > /dev/null
+          else
+            tar -xzf nsh-${{ matrix.name }}.tar.gz
+          fi
+          echo "$PWD/nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libzstd-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+
+      - name: Build the kit
+        env:
+          NSH_HOME: ${{ runner.temp }}/nsh-home
+          NSH_PREBUILD: "0"
+        run: |
+          triple=$(rustc -vV | sed -n 's/^host: //p')
+          cd "$RUNNER_TEMP"
+          nsh init kit-app
+          cd kit-app
+          # An nshm with few crates.io dependencies of its own: the kit
+          # holds what every nshm shares.
+          nsh add nsh-system-controls
+          NSH_KIT_OUT="$GITHUB_WORKSPACE/kit/nsh-kit-$triple.tar.zst" nsh prebuild .
+          ls -l "$GITHUB_WORKSPACE/kit"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nsh-kit-${{ matrix.name }}
+          path: kit/*
+          if-no-files-found: error
+          retention-days: 3
+
   # A stable release's WebAssembly player, published with it so nsh.dev's
   # page of this version never builds it again (nsh-website.yml).
   web:
@@ -128,8 +197,9 @@ jobs:
 
   release:
     name: Release
-    needs: [plan, dist, web]
-    if: inputs.tag != ''
+    # `kit` is optional (`continue-on-error`): its kits go when they built.
+    needs: [plan, dist, web, kit]
+    if: inputs.tag != '' && !cancelled() && needs.dist.result == 'success' && needs.web.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
