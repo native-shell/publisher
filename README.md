@@ -8,6 +8,7 @@ Release builds run on GitHub-hosted runners in this repository. Source tags belo
 | `nsh-web-play.yml` | longbridge/nsh | `nsh-web-play.tar.gz`, a stable release's WebAssembly player, in its longbridge/nsh Release (called by `nsh.yml`) |
 | `nsh-website.yml` | longbridge/nsh | nsh.dev on this repository's GitHub Pages: every release from v0.2.0 and main; the version menu lists main and the newest patch of each minor from v0.5 |
 | `nsh-homebrew.yml` | longbridge/nsh | `Formula/nsh.rb` in longbridge/homebrew-tap for the latest published stable release |
+| `nsh-version.yml` | longbridge/nsh | Nothing: checks that the tag and the `nsh-*` requirements match the workspace version (called by `nsh.yml` before the builds and by `nsh-crates.yml`) |
 | `nsh-crates.yml` | longbridge/nsh | crates.io, including the separate GPUI workspace |
 | `gpui-kit.yml` | longbridge/gpui-kit | crates.io |
 | `release-gpui-shell.yml` | longbridge/gpui-kit | GPUI Shell binaries for macOS (arm64 and x86_64), Linux and Windows, checksums and installer in the GPUI Kit release |
@@ -24,6 +25,14 @@ gh workflow run nsh.yml -R native-shell/publisher
 ```
 
 An NSH tag releases in this order inside `nsh.yml`: every platform's binaries, then the draft Release with them in longbridge/nsh, then the crates (`nsh-crates.yml`, called as a job), and last the release manager writes the notes and publishes the draft. Set `crates-dry-run` on a manual `nsh.yml` run to rehearse the whole order without uploading crates.
+
+If only the crates fail, retry them alone. This builds no platform, leaves the draft Release as it is and skips the crates already on crates.io:
+
+```sh
+gh workflow run nsh-crates.yml -R native-shell/publisher -f tag=vX.Y.Z
+```
+
+"Re-run failed jobs" on the `nsh.yml` run keeps the builds too, but uses the workflows as they were when that run started; after a fix here, use the command above.
 
 To rehearse only the crates of an existing NSH tag, run:
 

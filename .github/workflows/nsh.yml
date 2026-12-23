@@ -61,9 +61,19 @@ jobs:
           echo "ref=$sha" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
+  # Before any build: the crates are published last, hours later.
+  version:
+    name: Version
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/nsh-version.yml
+    with:
+      ref: ${{ needs.plan.outputs.ref }}
+      tag: ${{ needs.plan.outputs.tag }}
+
   dist:
     name: dist (${{ matrix.name }})
-    needs: plan
+    needs: [plan, version]
     if: needs.plan.outputs.build == 'true'
     strategy:
       fail-fast: true
@@ -120,7 +130,7 @@ jobs:
   # page of this version never builds it again (nsh-website.yml).
   web:
     name: Web player
-    needs: plan
+    needs: [plan, version]
     if: inputs.tag != ''
     uses: ./.github/workflows/nsh-web-play.yml
     with:
