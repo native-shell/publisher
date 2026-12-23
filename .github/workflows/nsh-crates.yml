@@ -12,6 +12,11 @@ on:
         required: false
         type: boolean
         default: false
+  # To retry the crates of a release whose platforms are built, dispatch this
+  # workflow with its tag: it builds no platform and skips the crates that are
+  # on crates.io already. "Re-run failed jobs" on the nsh.yml run also keeps
+  # the builds, but runs the workflow as it was then, without later fixes.
+  #
   # nsh.yml calls this after the draft Release holds every platform's
   # binaries, so crates.io never gets a version the release has not built.
   workflow_call:
@@ -48,7 +53,15 @@ env:
   DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
 
 jobs:
+  version:
+    name: Version
+    uses: ./.github/workflows/nsh-version.yml
+    with:
+      ref: ${{ inputs.ref || format('refs/tags/{0}', inputs.tag) }}
+      tag: ${{ inputs.tag }}
+
   publish:
+    needs: version
     # 24.04 has GTK 4.14 and Pango 1.52+, what `nsh-platform-linux` needs to
     # build when `cargo publish` verifies it.
     runs-on: ubuntu-24.04
@@ -57,29 +70,14 @@ jobs:
         with:
           repository: longbridge/nsh
           persist-credentials: false
-          ref: ${{ inputs.ref || format('refs/tags/{0}', env.TAG) }}
-
-      - name: Check the version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          if [[ "$TAG" != "v$version" ]]; then
-            echo "::error::Tag $TAG does not match the workspace version $version"
-            exit 1
-          fi
-          # The `nsh-*` dependencies must ask for the version being published.
-          # `[patch.*]` entries are path-only overrides and are not published.
-          if awk 'FNR == 1 { skip = 0 } /^\[/ { skip = ($0 ~ /^\[patch/) } !skip && /^nsh-[a-z-]+ = \{/' \
-              Cargo.toml crates/gpui/Cargo.toml | grep -v "version = \"$version\""; then
-            echo "::error::Set version = \"$version\" on the nsh-* entries of [workspace.dependencies] above"
-            exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          ref: ${{ needs.version.outputs.sha }}
 
       # Temporary directories (verification builds) outside the checkout.
       - name: Set up the environment
         run: |
           mkdir -p "$RUNNER_TEMP/tmp"
           echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
       # QuickJS is C (bindgen needs libclang); `nsh-platform-linux` links
       # GTK 4, Pango and WebKitGTK 6.0; `nsh-platform-gpui` GPUI's X11 /
@@ -154,3 +152,14 @@ jobs:
           else
             cargo publish $packages
           fi
+
+      - name: Say how to retry
+        if: failure()
+        run: |
+          {
+            echo "The platform builds and the draft Release are kept. Retry only the crates, with the publisher's current workflow:"
+            echo
+            echo '```sh'
+            echo "gh workflow run nsh-crates.yml -R native-shell/publisher -f tag=$TAG${DRY_RUN:+ -f dry-run=true}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

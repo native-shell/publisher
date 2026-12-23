@@ -1,0 +1,63 @@
+name: NSH · Check the version
+
+# Whether the crates of a commit can be published: the tag names the
+# workspace version, and the `nsh-*` crates ask for each other at it.
+# nsh.yml runs it before the platform builds, so a mismatch stops a release
+# in seconds instead of after hours of building; nsh-crates.yml runs it again
+# before it uploads.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit of longbridge/nsh to check"
+        required: true
+        type: string
+      tag:
+        description: "Tag to release; empty for a nightly or a build only"
+        required: false
+        type: string
+    outputs:
+      sha:
+        description: "The commit checked; publish this one, as a tag can move"
+        value: ${{ jobs.check.outputs.sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: longbridge/nsh
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            /Cargo.toml
+            /crates/gpui/Cargo.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Check the version
+        id: check
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [[ -n "$TAG" && "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG does not match the workspace version $version"
+            exit 1
+          fi
+          # The `nsh-*` dependencies must ask for the version being published,
+          # exactly (`=0.11.0`, since longbridge/nsh#6723) or not (`0.11.0`).
+          # `[patch.*]` entries are path-only overrides and are not published.
+          if awk 'FNR == 1 { skip = 0 } /^\[/ { skip = ($0 ~ /^\[patch/) } !skip && /^nsh-[a-z-]+ = \{/' \
+              Cargo.toml crates/gpui/Cargo.toml | grep -vE "version = \"=?${version//./\\.}\""; then
+            echo "::error::Set version = \"=$version\" on the nsh-* entries of [workspace.dependencies] above"
+            exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
