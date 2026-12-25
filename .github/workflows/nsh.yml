@@ -1,4 +1,6 @@
 name: NSH · Release nightly or stable
+# `NSH · nightly` is what nsh-nightly-retry.yml looks for.
+run-name: NSH · ${{ inputs.tag || ((github.event_name == 'schedule' || inputs.nightly) && 'nightly') || 'build only' }}
 
 on:
   schedule:

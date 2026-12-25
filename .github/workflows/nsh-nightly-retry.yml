@@ -1,0 +1,52 @@
+name: NSH · Retry a nightly that got no runner
+
+# GitHub sometimes has no Apple silicon runner for a job: it gives up after 15
+# minutes ("The job was not acquired by Runner of type hosted even after
+# multiple attempts"), and the nightly is not published although every other
+# platform built. Run those jobs again. A run with a job that did fail is
+# left alone, and so is a stable release, which is retried by hand.
+
+on:
+  workflow_run:
+    workflows: ["NSH · Release nightly or stable"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # A run somebody cancelled concludes `cancelled`, not `failure`.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.display_title == 'NSH · nightly' &&
+      github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run the jobs that got no runner again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          # A rerun builds its own commit again: with a newer nightly under
+          # way or published, it would put an older one in its place.
+          newer=$(gh run list --workflow nsh.yml --limit 50 --json databaseId,displayTitle \
+            --jq "[.[] | select(.databaseId > $RUN and .displayTitle == \"NSH · nightly\")] | length")
+          if (( newer > 0 )); then
+            echo "::notice::A newer nightly run exists; not retrying $RUN."
+            exit 0
+          fi
+
+          # A job that got no runner is `cancelled` without a single step.
+          failed=$(gh run view "$RUN" --json jobs --jq '.jobs[]
+            | select(.conclusion != "success" and .conclusion != "skipped")
+            | [(if .conclusion == "cancelled" and (.steps | length) == 0 then "no-runner" else "failed" end), .name]
+            | @tsv')
+          echo "$failed"
+          if [[ -z "$failed" ]] || grep -q '^failed' <<< "$failed"; then
+            echo "::notice::$RUN has a job that started and failed; not retrying it."
+            exit 0
+          fi
+          gh run rerun "$RUN" --failed
