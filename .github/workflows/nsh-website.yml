@@ -33,8 +33,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 # One deployment at a time; a newer request waits instead of cancelling, so
 # the latest state always ends up published.
@@ -52,7 +50,21 @@ env:
   CARGO_PROFILE_WEB_CODEGEN_UNITS: "1"
 
 jobs:
+  # The one commit that `build` builds and `check` compares the site with.
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref || 'main' }}
+        run: echo "sha=$(gh api "repos/longbridge/nsh/commits/$REF" --jq .sha)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: source
     runs-on: ubuntu-latest
     # Main's WebAssembly player and every version's pages; a release whose
     # player is not on its release yet adds a `cargo xtask web` of its own.
@@ -63,7 +75,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: longbridge/nsh
-          ref: ${{ inputs.ref || 'main' }}
+          ref: ${{ needs.source.outputs.sha }}
           # The releases' tags and content (`website/scripts/versions.js`).
           fetch-depth: 0
           persist-credentials: false
@@ -140,7 +152,7 @@ jobs:
 
       - name: Install website dependencies
         working-directory: website
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Build website
         working-directory: website
@@ -228,22 +240,63 @@ jobs:
           path: website/.versions
           key: nsh-website-versions-${{ github.run_id }}
 
-      - name: Check that nsh.dev stays the custom domain
-        run: grep -qx 'nsh.dev' website/dist/CNAME
-
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
-
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: website/dist
 
-  deploy:
-    needs: build
+  # The site that was built has the installers and the domain of its commit.
+  check:
+    name: Check the installers
+    needs: [source, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: longbridge/nsh
+          ref: ${{ needs.source.outputs.sha }}
+          path: nsh
+          sparse-checkout: website/public
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: github-pages
+          path: artifact
+
+      - name: Compare them with the source
+        run: |
+          mkdir site
+          # Each version's pages have the installers too (/versions/<tag>/).
+          tar -xf artifact/artifact.tar -C site --wildcards './install.*' './versions/*/install.*' ./CNAME
+          grep -qx 'nsh.dev' site/CNAME
+          for name in install.sh install.ps1; do
+            [[ -f "site/$name" && ! -L "site/$name" ]] || {
+              echo "::error::The site has no $name"
+              exit 1
+            }
+          done
+          status=0
+          while IFS= read -r file; do
+            if [[ -L "$file" ]] || ! cmp "$file" "nsh/website/public/$(basename "$file")"; then
+              echo "::error::${file#site/} is not the one in longbridge/nsh"
+              status=1
+            fi
+          done < <(find site -name 'install.*' ! -type d)
+          exit "$status"
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

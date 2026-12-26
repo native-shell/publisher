@@ -88,8 +88,20 @@ jobs:
           path: assets/*
           if-no-files-found: error
 
+  attach:
+    name: Attach to the release
+    needs: build
+    if: inputs.upload
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nsh-web-play
+          path: assets
+
       - name: Attach to the release
-        if: inputs.upload
         env:
           GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
           TAG: ${{ inputs.tag }}

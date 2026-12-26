@@ -31,6 +31,7 @@ jobs:
   homebrew:
     name: Update Homebrew tap
     runs-on: ubuntu-latest
+    environment: releases
     timeout-minutes: 15
     concurrency:
       group: nsh-homebrew-tap
@@ -69,7 +70,7 @@ jobs:
         run: |
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           brew tap-new --no-git longbridge/tap
-          if brew commands --quiet | grep -qx trust; then brew trust longbridge/tap; fi
+          if grep -qx trust <<< "$(brew commands --quiet)"; then brew trust longbridge/tap; fi
           cp formula/nsh.rb "$(brew --repository)/Library/Taps/longbridge/homebrew-tap/Formula/nsh.rb"
           brew install --formula longbridge/tap/nsh
           brew test longbridge/tap/nsh

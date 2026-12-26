@@ -50,7 +50,6 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   TAG: ${{ inputs.tag }}
-  DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
 
 jobs:
   version:
@@ -60,10 +59,13 @@ jobs:
       ref: ${{ inputs.ref || format('refs/tags/{0}', inputs.tag) }}
       tag: ${{ inputs.tag }}
 
-  publish:
+  # Builds every package from the files it would upload. The jobs are apart so
+  # that `publish` starts on a clean machine and compiles nothing.
+  verify:
+    name: Verify the packages
     needs: version
     # 24.04 has GTK 4.14 and Pango 1.52+, what `nsh-platform-linux` needs to
-    # build when `cargo publish` verifies it.
+    # build.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -96,22 +98,9 @@ jobs:
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
       - name: Setup Rust
-        if: runner.environment == 'github-hosted'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-
-      # The self-hosted runners are shared: install the toolchain without
-      # making it the machine's default.
-      - name: Setup Rust (self-hosted)
-        if: runner.environment == 'self-hosted'
-        run: |
-          bin="${CARGO_HOME:-$HOME/.cargo}/bin"
-          export PATH="$bin:$PATH"
-          command -v rustup || curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none
-          rustup toolchain install stable --profile minimal
-          rustup toolchain install
-          echo "$bin" >> "$GITHUB_PATH"
 
       # Prints the packages of a workspace that are published and whose
       # version is not on crates.io yet, as `-p <name>` arguments.
@@ -131,29 +120,124 @@ jobs:
           done
           EOF
 
-      - name: Publish the main workspace
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - name: Verify the main workspace
         run: |
           packages=$(bash "$RUNNER_TEMP/unpublished.sh")
           if [[ -z "$packages" ]]; then echo "Nothing to publish"; exit 0; fi
-          # cargo publishes them in dependency order.
-          cargo publish $DRY_RUN $packages
+          # shellcheck disable=SC2086 # a list of arguments
+          cargo package $packages
 
-      # Packaging it needs the main workspace's crates of this version on
-      # crates.io, so a dry run only lists what its package would hold.
-      - name: Publish the GPUI workspace
-        working-directory: crates/gpui
+      # Its packages ask for the main workspace's crates of this version, which
+      # are not on crates.io yet: they are built against the packages of those.
+      - name: Verify the GPUI workspace
+        run: |
+          published() {
+            cargo metadata --no-deps --format-version 1 --manifest-path "$1" |
+              jq -r '.packages[] | select(.publish != []) | .name'
+          }
+          root=$PWD
+          deps=$RUNNER_TEMP/verify/main
+          gpui=$RUNNER_TEMP/verify/gpui
+          mkdir -p "$deps" "$gpui"
+          args=()
+          for name in $(published Cargo.toml); do args+=(-p "$name"); done
+          cargo package --no-verify --target-dir "$RUNNER_TEMP/verify/target" "${args[@]}"
+          for name in $(published Cargo.toml); do
+            tar -xzf "$RUNNER_TEMP/verify/target/package/$name-$VERSION.crate" -C "$deps"
+          done
+          args=()
+          for name in $(published crates/gpui/Cargo.toml); do args+=(-p "$name"); done
+          (cd crates/gpui && cargo package --no-verify --exclude-lockfile \
+            --target-dir "$RUNNER_TEMP/verify/target" "${args[@]}")
+          members=()
+          for name in $(published crates/gpui/Cargo.toml); do
+            tar -xzf "$RUNNER_TEMP/verify/target/package/$name-$VERSION.crate" -C "$gpui"
+            members+=("\"$name-$VERSION\"")
+          done
+          {
+            echo "[workspace]"
+            echo "resolver = \"2\""
+            echo "members = [$(IFS=,; echo "${members[*]}")]"
+            echo "[patch.crates-io]"
+            for name in $(published Cargo.toml); do
+              echo "$name = { path = \"$deps/$name-$VERSION\" }"
+            done
+            for name in $(published crates/gpui/Cargo.toml); do
+              echo "$name = { path = \"$gpui/$name-$VERSION\" }"
+            done
+          } > "$gpui/Cargo.toml"
+          cp "$root/crates/gpui/Cargo.lock" "$gpui/"
+          cd "$gpui"
+          cargo build --workspace
+
+  publish:
+    name: Publish to crates.io
+    needs: [version, verify]
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    env:
+      # Not the toolchain file's, whose targets are for building.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: longbridge/nsh
+          persist-credentials: false
+          ref: ${{ needs.version.outputs.sha }}
+
+      - name: Set up the environment
+        run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      # Prints the packages of a workspace that are published and whose
+      # version is not on crates.io yet, as `-p <name>` arguments.
+      - name: Write the helper
+        run: |
+          cat > "$RUNNER_TEMP/unpublished.sh" <<'EOF'
+          for name in $(cargo metadata --no-deps --format-version 1 \
+              | jq -r '.packages[] | select(.publish != []) | .name'); do
+            status=$(curl -s -o /dev/null -w '%{http_code}' \
+              -A "nsh release (https://github.com/longbridge/nsh)" \
+              "https://crates.io/api/v1/crates/$name/$VERSION")
+            if [[ "$status" == 200 ]]; then
+              echo "$name $VERSION is on crates.io, skipped" >&2
+            else
+              printf -- '-p %s ' "$name"
+            fi
+          done
+          EOF
+
+      # Without cargo's own verification: `verify` built these packages.
+      # crates.io takes about 30 new versions at once and then one a minute,
+      # so the last crates may have to be sent again.
+      - name: Publish the main workspace, then the GPUI workspace
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          packages=$(bash "$RUNNER_TEMP/unpublished.sh")
-          if [[ -z "$packages" ]]; then echo "Nothing to publish"; exit 0; fi
-          if [[ -n "$DRY_RUN" ]]; then
-            cargo package --list $packages
-          else
-            cargo publish $packages
-          fi
+          publish() {
+            local attempt packages
+            for attempt in 1 2 3; do
+              packages=$(bash "$RUNNER_TEMP/unpublished.sh")
+              if [[ -z "$packages" ]]; then echo "Nothing to publish"; return 0; fi
+              # cargo publishes them in dependency order.
+              # shellcheck disable=SC2086 # a list of arguments
+              if cargo publish --no-verify $packages 2>&1 | tee "$RUNNER_TEMP/publish.log"; then
+                return 0
+              fi
+              grep -q "429 Too Many Requests" "$RUNNER_TEMP/publish.log" || return 1
+              echo "::notice::crates.io asks to wait (attempt $attempt)"
+              sleep 300
+            done
+            return 1
+          }
+          publish
+          cd crates/gpui
+          publish
 
       - name: Say how to retry
         if: failure()
@@ -162,6 +246,6 @@ jobs:
             echo "The platform builds and the draft Release are kept. Retry only the crates, with the publisher's current workflow:"
             echo
             echo '```sh'
-            echo "gh workflow run nsh-crates.yml -R native-shell/publisher -f tag=$TAG${DRY_RUN:+ -f dry-run=true}"
+            echo "gh workflow run nsh-crates.yml -R native-shell/publisher -f tag=$TAG"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -127,7 +127,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           # QuickJS is C: bindgen needs libclang, which the image's LLVM has.
-          echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+          printf '%s\n' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
           # rustc can overflow its default stack on the `windows` crate.
           echo "RUST_MIN_STACK=268435456" >> "$GITHUB_ENV"
 
@@ -160,6 +160,7 @@ jobs:
         if: ${{ inputs.shared }}
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]]; then
+            # shellcheck disable=SC2012 # plain names
             sdkmanager=$(ls "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager* | head -1)
             yes | "$sdkmanager" "platforms;android-35" > /dev/null || true
           fi
@@ -210,10 +211,12 @@ jobs:
         if: inputs.gnullvm
         env:
           LLVM_MINGW_VERSION: "20261117"
+          LLVM_MINGW_SHA256: 4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412
         run: |
           name="llvm-mingw-$LLVM_MINGW_VERSION-ucrt-x86_64"
           curl -sSfL -o "$RUNNER_TEMP/llvm-mingw.zip" \
             "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$name.zip"
+          echo "$LLVM_MINGW_SHA256 *$RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
           # The windows-2025 image (20261207) no longer ships unzip; 7z is preinstalled.
           7z x -y -bd -o"$RUNNER_TEMP" "$RUNNER_TEMP/llvm-mingw.zip" > /dev/null
           m="$(cygpath -m "$RUNNER_TEMP/$name")"
