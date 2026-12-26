@@ -30,10 +30,14 @@ jobs:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Require a tag on main
+      - name: Require a tag on main or its release/X.Y branch
         id: source
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          git merge-base --is-ancestor HEAD origin/main
+          version=${TAG#v}
+          git merge-base --is-ancestor HEAD origin/main ||
+            git merge-base --is-ancestor HEAD "origin/release/${version%.*}"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
       - run: script/bootstrap

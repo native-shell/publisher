@@ -49,6 +49,18 @@ jobs:
             gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null
           fi
           sha=$(gh api "repos/$GH_REPO/commits/${SOURCE_SHA:-$TAG}" --jq .sha)
+          if [[ -z "$SOURCE_SHA" ]]; then
+            on=""
+            version=${TAG#v}
+            for branch in main "release/${version%.*}"; do
+              status=$(gh api "repos/$GH_REPO/compare/$sha...$branch" --jq .status || true)
+              if [[ "$status" == identical || "$status" == ahead ]]; then on=$branch; break; fi
+            done
+            [[ -n "$on" ]] || {
+              echo "::error::Could not find $TAG ($sha) on main or release/${version%.*}"
+              exit 1
+            }
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   build:

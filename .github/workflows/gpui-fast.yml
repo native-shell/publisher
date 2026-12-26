@@ -34,6 +34,8 @@ jobs:
           - os: ubuntu-latest
           - os: windows-latest
     runs-on: ${{ matrix.os }}
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
     steps: &validate
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -43,6 +45,7 @@ jobs:
           fetch-depth: 0
 
       - name: Require a tag on main
+        id: source
         if: github.event_name != 'pull_request'
         shell: bash
         env:
@@ -51,6 +54,7 @@ jobs:
           git check-ref-format "refs/tags/$RELEASE_TAG"
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           git merge-base --is-ancestor HEAD origin/main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Check upstream constraints
         if: runner.os == 'Linux'
@@ -171,16 +175,25 @@ jobs:
         with:
           repository: longbridge/gpui-fast
           persist-credentials: false
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ needs.validate.outputs.sha }}
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.2'
 
+      # From the tag's commit again, with the dependencies `validate` built.
+      - name: Prepare release manifests
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: bun script/prepare-release.ts --tag "$RELEASE_TAG"
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-workspace
-          path: target/release-workspace
+          path: prepared
+
+      - name: Take the lockfile
+        run: cp prepared/Cargo.lock target/release-workspace/
 
       - name: Install Linux dependencies
         run: |

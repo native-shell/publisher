@@ -61,7 +61,7 @@ jobs:
               exit 0
             fi
           done
-          echo "::error::$TAG ($sha) is neither on main nor on release/${version%.*}"
+          echo "::error::Could not find $TAG ($sha) on main or release/${version%.*}"
           exit 1
 
       - name: Check the version

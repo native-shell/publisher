@@ -15,8 +15,7 @@ name: NSH · Website
 # (`nsh-web-play.tar.gz`, nsh-web-play.yml) and unpacked for its pages, so a
 # change to the site rebuilds only the pages. Triggers: a published stable
 # release (nsh.yml calls this after its post-release nightly), a daily refresh
-# of main's pages, the App Stories catalog (longbridge/nsh-showcases
-# dispatches `nsh-website`), and by hand.
+# of main's pages, a `nsh-website` repository dispatch, and by hand.
 
 on:
   schedule:

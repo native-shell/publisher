@@ -107,8 +107,10 @@ jobs:
       - name: Write the helper
         run: |
           cat > "$RUNNER_TEMP/unpublished.sh" <<'EOF'
-          for name in $(cargo metadata --no-deps --format-version 1 \
-              | jq -r '.packages[] | select(.publish != []) | .name'); do
+          set -euo pipefail
+          names=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.publish != []) | .name')
+          for name in $names; do
             status=$(curl -s -o /dev/null -w '%{http_code}' \
               -A "nsh release (https://github.com/longbridge/nsh)" \
               "https://crates.io/api/v1/crates/$name/$VERSION")
@@ -199,8 +201,10 @@ jobs:
       - name: Write the helper
         run: |
           cat > "$RUNNER_TEMP/unpublished.sh" <<'EOF'
-          for name in $(cargo metadata --no-deps --format-version 1 \
-              | jq -r '.packages[] | select(.publish != []) | .name'); do
+          set -euo pipefail
+          names=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.publish != []) | .name')
+          for name in $names; do
             status=$(curl -s -o /dev/null -w '%{http_code}' \
               -A "nsh release (https://github.com/longbridge/nsh)" \
               "https://crates.io/api/v1/crates/$name/$VERSION")

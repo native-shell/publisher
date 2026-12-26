@@ -189,7 +189,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
         run: |
-          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)
+          if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> error.txt); then
+            cat error.txt
+            grep -qx "release not found" error.txt
+          fi
           case "$draft" in
             true) gh release upload "$TAG" assets/* --clobber ;;
             false)
