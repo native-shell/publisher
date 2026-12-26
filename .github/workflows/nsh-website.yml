@@ -60,7 +60,7 @@ jobs:
     steps:
       # longbridge/nsh at the workspace root: the site's scripts and the
       # composite cargo action expect its layout.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: longbridge/nsh
           ref: ${{ inputs.ref || 'main' }}
@@ -72,11 +72,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang llvm libclang-dev
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
           no-cache: true
@@ -87,7 +88,7 @@ jobs:
           cache: website
 
       - name: Check out the App Stories catalog
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: longbridge/nsh-showcases
           ref: main
@@ -103,7 +104,7 @@ jobs:
       # no Effects pages and no link to them. An effect that does not build is
       # left out and named in the log.
       - name: Restore the last good copy of the effects
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         continue-on-error: true
         with:
           path: .effects
@@ -162,14 +163,14 @@ jobs:
       # For a run that cannot fetch them. One commit's copy is saved once.
       - name: Save the effects as the last good copy
         if: steps.effects.outputs.commit
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         continue-on-error: true
         with:
           path: .effects
           key: website-effects-${{ steps.effects.outputs.commit }}
 
       - name: Restore the releases' builds
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: website/.versions
           key: nsh-website-versions-${{ github.run_id }}
@@ -222,7 +223,7 @@ jobs:
       # and the next run continues instead of starting cold again.
       - name: Save the releases' builds
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: website/.versions
           key: nsh-website-versions-${{ github.run_id }}
@@ -230,9 +231,9 @@ jobs:
       - name: Check that nsh.dev stays the custom domain
         run: grep -qx 'nsh.dev' website/dist/CNAME
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: website/dist
 
@@ -245,4 +246,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
