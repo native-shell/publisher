@@ -268,7 +268,7 @@ jobs:
         run: |
           mkdir site
           # Each version's pages have the installers too (/versions/<tag>/).
-          tar -xf artifact/artifact.tar -C site --wildcards './install.*' './versions/*/install.*' ./CNAME
+          tar -xf artifact/artifact.tar -C site --wildcards '*/install.sh' '*/install.ps1' ./CNAME
           grep -qx 'nsh.dev' site/CNAME
           for name in install.sh install.ps1; do
             [[ -f "site/$name" && ! -L "site/$name" ]] || {
@@ -282,7 +282,7 @@ jobs:
               echo "::error::${file#site/} is not the one in longbridge/nsh"
               status=1
             fi
-          done < <(find site -name 'install.*' ! -type d)
+          done < <(find site -name install.sh -o -name install.ps1)
           exit "$status"
 
   deploy:
