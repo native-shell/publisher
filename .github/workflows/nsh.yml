@@ -143,14 +143,15 @@ jobs:
     needs: [plan, dist, web]
     if: inputs.tag != ''
     runs-on: ubuntu-latest
+    environment: releases
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: longbridge/nsh
           persist-credentials: false
           ref: ${{ needs.plan.outputs.ref }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: nsh-*
           path: assets
@@ -183,17 +184,23 @@ jobs:
           cat assets/nsh.json
 
       # Created only after every platform has built; a draft until it is
-      # published by hand.
-      - uses: softprops/action-gh-release@v2
-        with:
-          repository: longbridge/nsh
-          token: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
-          tag_name: ${{ env.TAG }}
-          name: nsh ${{ env.TAG }}
-          draft: true
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: assets/*
+      # published by hand. A rerun replaces the draft's files.
+      - name: Create the draft Release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+        run: |
+          if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> error.txt); then
+            cat error.txt
+            grep -qx "release not found" error.txt
+          fi
+          case "$draft" in
+            true) gh release upload "$TAG" assets/* --clobber ;;
+            false)
+              echo "::error::$TAG is published already"
+              exit 1
+              ;;
+            *) gh release create "$TAG" assets/* --verify-tag --draft --title "nsh $TAG" --generate-notes ;;
+          esac
 
   # Release order: binaries → draft Release (above) → crates.io (here) →
   # the release manager writes the notes and publishes the draft by hand.
@@ -226,6 +233,7 @@ jobs:
     name: Notify nsh-mcp
     if: github.event_name == 'workflow_dispatch' && inputs.nightly
     runs-on: ubuntu-latest
+    environment: releases
     timeout-minutes: 5
     steps:
       - name: Dispatch nsh-release to longbridge/nsh-mcp
@@ -255,8 +263,9 @@ jobs:
     needs: [plan, dist]
     if: github.event_name == 'schedule' || inputs.nightly
     runs-on: ubuntu-latest
+    environment: releases
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: nsh-*
           path: assets

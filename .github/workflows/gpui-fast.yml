@@ -34,8 +34,10 @@ jobs:
           - os: ubuntu-latest
           - os: windows-latest
     runs-on: ${{ matrix.os }}
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
     steps: &validate
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: longbridge/gpui-fast
           persist-credentials: false
@@ -43,6 +45,7 @@ jobs:
           fetch-depth: 0
 
       - name: Require a tag on main
+        id: source
         if: github.event_name != 'pull_request'
         shell: bash
         env:
@@ -51,12 +54,13 @@ jobs:
           git check-ref-format "refs/tags/$RELEASE_TAG"
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           git merge-base --is-ancestor HEAD origin/main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Check upstream constraints
         if: runner.os == 'Linux'
         run: python3 script/check-upstream
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: runner.os != 'Windows' || runner.environment == 'github-hosted'
         with:
           bun-version: '1.4.2'
@@ -85,7 +89,7 @@ jobs:
       - name: Test release dependency updates
         run: bun test --timeout 60000 script/release.test.ts
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
         with:
           workspaces: target/release-workspace
@@ -128,7 +132,7 @@ jobs:
 
       - name: Upload rehearsed crate archives
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-crates
           path: target/release-workspace/target/package/tmp-crate/*.crate
@@ -136,7 +140,7 @@ jobs:
 
       - name: Upload prepared release
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-workspace
           path: |
@@ -162,24 +166,34 @@ jobs:
     needs: validate
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
+    environment: crates-io
     concurrency:
       group: crates-io-publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: longbridge/gpui-fast
           persist-credentials: false
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ needs.validate.outputs.sha }}
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.2'
 
-      - uses: actions/download-artifact@v4
+      # From the tag's commit again, with the dependencies `validate` built.
+      - name: Prepare release manifests
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: bun script/prepare-release.ts --tag "$RELEASE_TAG"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-workspace
-          path: target/release-workspace
+          path: prepared
+
+      - name: Take the lockfile
+        run: cp prepared/Cargo.lock target/release-workspace/
 
       - name: Install Linux dependencies
         run: |
@@ -193,11 +207,6 @@ jobs:
       - name: Install Rust
         if: runner.environment == 'github-hosted'
         run: rustup show
-
-      - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
-        with:
-          workspaces: target/release-workspace
 
       - name: Publish in dependency order
         env:

@@ -15,16 +15,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  # Builds every package from the files it would upload, when the tag's script
+  # can (`--verify`). `publish` then starts on a clean machine and compiles
+  # nothing; an older tag's `publish` builds them itself.
+  verify:
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      verified: ${{ steps.verify.outputs.verified }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: longbridge/gpui-kit
           ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Require a tag on main or its release/X.Y branch
+        id: source
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=${TAG#v}
+          git merge-base --is-ancestor HEAD origin/main ||
+            git merge-base --is-ancestor HEAD "origin/release/${version%.*}"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
       - run: script/bootstrap
-      - run: script/publish-crates
+      - name: Verify the packages
+        id: verify
+        run: |
+          if grep -q -e --verify script/publish-crates; then
+            script/publish-crates --verify
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: longbridge/gpui-kit
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache: false
+      - run: script/bootstrap
+        if: needs.verify.outputs.verified != 'true'
+      - run: script/publish-crates ${{ needs.verify.outputs.verified == 'true' && '--no-verify' || '' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

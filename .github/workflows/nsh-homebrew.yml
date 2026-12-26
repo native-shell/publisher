@@ -27,19 +27,77 @@ defaults:
   run:
     shell: bash
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
+  NSH_REPO: longbridge/nsh
+
 jobs:
+  # The one commit whose .github/packages both jobs below use.
+  source:
+    name: Pick the commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$NSH_REPO/commits/main" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  # Installs and runs the release, apart from the job that pushes.
+  test:
+    name: Test the formula
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: longbridge/nsh
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+
+      - name: Test formula generation
+        run: python3 -m unittest discover -s .github/packages -v
+
+      # formula.sh refuses drafts and prereleases through homebrew.py.
+      - name: Generate the formula and verify both release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: GITHUB_REPOSITORY="$NSH_REPO" .github/packages/formula.sh "$TAG"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: homebrew-formula
+          path: |
+            formula/nsh.rb
+            formula/release.json
+            formula/sums
+          if-no-files-found: error
+
+      - name: Install and test the generated formula on Linux
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew tap-new --no-git longbridge/tap
+          if grep -qx trust <<< "$(brew commands --quiet)"; then brew trust longbridge/tap; fi
+          cp formula/nsh.rb "$(brew --repository)/Library/Taps/longbridge/homebrew-tap/Formula/nsh.rb"
+          brew install --formula longbridge/tap/nsh
+          brew test longbridge/tap/nsh
+
   homebrew:
     name: Update Homebrew tap
+    needs: [source, test]
     runs-on: ubuntu-latest
+    environment: releases
     timeout-minutes: 15
     concurrency:
       group: nsh-homebrew-tap
       cancel-in-progress: false
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_ANALYTICS: "1"
-      NSH_REPO: longbridge/nsh
-      TAG: ${{ inputs.tag }}
     steps:
       - name: Check tap credentials
         env:
@@ -50,31 +108,18 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: longbridge/nsh
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
 
-      - name: Test formula generation
-        run: python3 -m unittest discover -s .github/packages -v
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: homebrew-formula
+          path: formula
 
-      # formula.sh refuses drafts and prereleases through homebrew.py.
-      - name: Generate the formula and verify both release archives
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: GITHUB_REPOSITORY="$NSH_REPO" .github/packages/formula.sh "$TAG"
-
-      # Before the tap token is checked out: the release's own binaries run here.
-      - name: Install and test the generated formula on Linux
-        run: |
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          brew tap-new --no-git longbridge/tap
-          if brew commands --quiet | grep -qx trust; then brew trust longbridge/tap; fi
-          cp formula/nsh.rb "$(brew --repository)/Library/Taps/longbridge/homebrew-tap/Formula/nsh.rb"
-          brew install --formula longbridge/tap/nsh
-          brew test longbridge/tap/nsh
-
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: longbridge/homebrew-tap
           token: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}

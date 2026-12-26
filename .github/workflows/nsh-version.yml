@@ -1,7 +1,8 @@
 name: NSH · Check the version
 
-# Whether the crates of a commit can be published: the tag names the
-# workspace version, and the `nsh-*` crates ask for each other at it.
+# Whether a commit can be released: a tag is on main or on its release/X.Y
+# branch and names the workspace version, and the `nsh-*` crates ask for each
+# other at that version.
 # nsh.yml runs it before the platform builds, so a mismatch stops a release
 # in seconds instead of after hours of building; nsh-crates.yml runs it again
 # before it uploads.
@@ -31,7 +32,7 @@ jobs:
     outputs:
       sha: ${{ steps.check.outputs.sha }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: longbridge/nsh
           persist-credentials: false
@@ -40,6 +41,28 @@ jobs:
             /Cargo.toml
             /crates/gpui/Cargo.toml
           sparse-checkout-cone-mode: false
+
+      # A minor release is cut from main, a patch from release/X.Y.
+      - name: Check the tag's branch
+        if: inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          version=${TAG#v}
+          for branch in main "release/${version%.*}"; do
+            # The branch compared with the commit: it holds the commit when it
+            # is the same or only ahead of it.
+            status=$(gh api "repos/longbridge/nsh/compare/$sha...$branch" --jq .status || true)
+            if [[ "$status" == identical || "$status" == ahead ]]; then
+              echo "$TAG ($sha) is on $branch"
+              exit 0
+            fi
+          done
+          echo "::error::Could not find $TAG ($sha) on main or release/${version%.*}"
+          exit 1
 
       - name: Check the version
         id: check
