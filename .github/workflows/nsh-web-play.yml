@@ -18,6 +18,14 @@ on:
         description: "longbridge/nsh commit to build"
         required: true
         type: string
+      tag:
+        description: "Release to attach the archive to"
+        required: false
+        type: string
+      upload:
+        description: "Attach the archive to the release"
+        required: false
+        type: boolean
   workflow_dispatch:
     inputs:
       tag:
@@ -81,7 +89,7 @@ jobs:
           (cd assets && sha256sum nsh-web-play.tar.gz > nsh-web-play.tar.gz.sha256)
           ls -l assets
 
-      # nsh.yml's release job takes every `nsh-*` artifact into the release.
+      # The `attach` job takes it into the release.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nsh-web-play

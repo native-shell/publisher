@@ -400,3 +400,29 @@ jobs:
           # across platforms, and the organization's artifact storage is
           # shared, so keep it only long enough to re-run a failed job.
           retention-days: 3
+
+  # Apart from the build, which runs the source's code without a credential.
+  upload:
+    name: Upload to the draft
+    needs: build
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nsh-${{ inputs.name }}
+          path: assets
+
+      - name: Upload to the draft Release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+          GH_REPO: longbridge/nsh
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "::error::$TAG has no draft Release"
+            exit 1
+          fi
+          gh release upload "$TAG" assets/* --clobber
