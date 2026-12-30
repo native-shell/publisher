@@ -74,8 +74,8 @@ jobs:
   build:
     name: build (${{ matrix.parts || 'all' }})
     strategy:
-      # As nsh.yml's `dist`: a release keeps what did build.
-      fail-fast: ${{ inputs.tag == '' }}
+      # As nsh.yml's `dist`.
+      fail-fast: ${{ inputs.nightly }}
       matrix:
         parts: ${{ fromJSON(inputs.parts) }}
     runs-on: ${{ fromJSON(inputs.runs-on) }}
@@ -344,12 +344,14 @@ jobs:
 
       # In a tar: an artifact keeps neither symlinks nor modes.
       - name: Pack the parts
-        run: tar -cf "$RUNNER_TEMP/part.tar" -C dist nsh
+        # A relative path: Git for Windows' tar takes the `D:` of an absolute
+        # one for a host.
+        run: tar -cf part.tar -C dist nsh
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: part-${{ inputs.name }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/part.tar
+          path: part.tar
           if-no-files-found: error
           compression-level: 1
           # Kept to re-run a job after them.

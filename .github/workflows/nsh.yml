@@ -185,8 +185,9 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.build == 'true' && !inputs.from-run }}
     strategy:
       # A release keeps the other platforms' builds when one fails, or its
-      # upload does: "Re-run failed jobs" then repeats only that one.
-      fail-fast: ${{ inputs.tag == '' }}
+      # upload does: "Re-run failed jobs" then repeats only that one. A build
+      # only tells what is wrong on every platform. A nightly has another.
+      fail-fast: ${{ needs.plan.outputs.nightly == 'true' }}
       matrix:
         include:
           # The iOS runtimes need Xcode, and are built for the simulator and
