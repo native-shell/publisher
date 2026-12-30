@@ -1,0 +1,28 @@
+name: CI
+
+# Lints the workflows and tests their scripts. The builds themselves are tried
+# with `nsh.yml` from the branch, without a tag (README.md).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # Go checks the module against its checksum database; the image has
+      # shellcheck, which actionlint runs on the scripts in the workflows.
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
+      - name: Check the scripts
+        run: |
+          shellcheck .github/scripts/*.sh
+          for test in .github/scripts/*.test.sh; do "$test"; done

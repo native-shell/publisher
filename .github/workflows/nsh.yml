@@ -1,6 +1,6 @@
 name: NSH · Release nightly or stable
 # `NSH · nightly` is what nsh-nightly-retry.yml looks for.
-run-name: NSH · ${{ inputs.tag || ((github.event_name == 'schedule' || inputs.nightly) && 'nightly') || 'build only' }}
+run-name: NSH · ${{ inputs.tag || ((github.event_name == 'schedule' || inputs.nightly) && 'nightly') || format('build only {0}', inputs.ref) }}
 
 on:
   schedule:
@@ -16,6 +16,10 @@ on:
         description: "Publish the latest main as the nightly release"
         required: false
         type: boolean
+      ref:
+        description: "Without a tag or nightly: the longbridge/nsh branch or commit to build, publishing nothing (default: main)"
+        required: false
+        type: string
       crates-dry-run:
         description: "With a tag: package and verify the crates, upload nothing"
         required: false
@@ -29,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nsh-dist-${{ inputs.tag || 'nightly' }}
+  group: nsh-dist-${{ inputs.tag || inputs.ref || 'nightly' }}
   cancel-in-progress: false
 
 defaults:
@@ -49,16 +53,28 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       tag: ${{ env.TAG }}
       nightly: ${{ env.NIGHTLY }}
+      parts: ${{ steps.plan.outputs.parts }}
     steps:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
         run: |
+          if [[ -n "$REF" && ( -n "$TAG" || "$NIGHTLY" == true ) ]]; then
+            echo "::error::ref is for a build only: a release builds its tag, a nightly main"
+            exit 1
+          fi
           if [[ -n "$TAG" ]]; then
             [[ "$NIGHTLY" != true && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             gh api "repos/$GH_REPO/git/ref/tags/$TAG" > /dev/null
           fi
-          sha=$(gh api "repos/$GH_REPO/commits/${TAG:-main}" --jq .sha)
+          sha=$(gh api "repos/$GH_REPO/commits/${TAG:-${REF:-main}}" --jq .sha)
+          # `cargo xtask dist --part` is newer than 0.12.0: an older source
+          # builds each platform whole.
+          parts=false
+          xtask=$(gh api "repos/$GH_REPO/contents/crates/xtask/src/main.rs?ref=$sha" -H "Accept: application/vnd.github.raw")
+          if grep -q 'dist::Part' <<< "$xtask"; then parts=true; fi
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
           build=true
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             nightly=$(gh api "repos/$GH_REPO/commits/nightly" --jq .sha 2>/dev/null || true)
@@ -90,6 +106,10 @@ jobs:
     environment: releases
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
       - name: Create the draft Release
         env:
           GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
@@ -108,20 +128,53 @@ jobs:
               exit 1
               ;;
           esac
-          # GitHub refuses a body over 125000 characters, and its own
-          # generated notes pass that in a large release (v0.12.0). `#123`
-          # links like the full address; what is still too long is cut at a
-          # line, keeping the last one, the link to the full changelog.
-          gh api -X POST "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" |
-            jq -r --arg pull "https://github.com/$GH_REPO/pull/" '
-              .body | split($pull) | join("#")
-              | if length > 120000 then
-                  (split("\n") | last) as $last
-                  | (.[:119000] | split("\n") | .[:-1] | join("\n")) + "\n\n" + $last
-                else . end' > notes.md
+          .github/scripts/release-notes.sh "$TAG" > notes.md
           wc -m notes.md
           gh release create "$TAG" --verify-tag --draft --title "nsh $TAG (building)" --notes-file notes.md
 
+  # What only a stable release has, tried every night and in a build only, so
+  # that it does not fail for the first time on release day: its notes, the web player (`web`)
+  # and the crates' packages. The nightly itself does not wait for them; the
+  # run is red when one fails.
+  rehearse-notes:
+    name: Rehearse the release notes
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && inputs.tag == ''
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # GitHub generates notes only for a token that may write releases.
+      - name: Generate the notes since the last release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+          SHA: ${{ needs.plan.outputs.ref }}
+        run: |
+          previous=$(gh release view --json tagName --jq .tagName)
+          .github/scripts/release-notes.sh rehearsal "$SHA" "$previous" > notes.md
+          length=$(wc -m < notes.md)
+          echo "$length characters since $previous"
+          (( length > 0 && length < 125000 ))
+
+  rehearse-crates:
+    name: Rehearse the crates
+    needs: [plan, version]
+    if: needs.plan.outputs.build == 'true' && inputs.tag == ''
+    uses: ./.github/workflows/nsh-crates.yml
+    with:
+      tag: ""
+      ref: ${{ needs.plan.outputs.ref }}
+      dry-run: true
+
+  # Each platform is built in `parts` on as many machines at once, one line
+  # per machine, and joined after that (release-dist.yml): its ~15 executables
+  # are linked one after the other, and took one Mac 3.5 hours. The parts are
+  # balanced by v0.12.0's times (longbridge/nsh-docs, dev/release-builds.md).
+  # This organization runs 5 macOS jobs at once: the two Macs take all 5.
   dist:
     name: dist (${{ matrix.name }})
     needs: [plan, version, draft]
@@ -146,32 +199,41 @@ jobs:
           # x86_64 Windows' below.
           - name: macos-arm64
             os: xcode-27
+            package_os: macos-15
+            parts: [cli desktop gpui tui, ios, ios-embed]
             embed: ios
             ios_sdk: 27
           - name: macos-x86_64
             os: macos-15-intel
+            parts: [cli desktop gpui, ios tui]
             ios_sdk: 18
           # Ubuntu 24.04 has GTK 4.14 and Pango 1.52+, what the Linux runtime
           # needs; its binaries need glibc 2.39 and GTK 4.14 or newer where
           # they run.
           - name: linux-x86_64
             os: ubuntu-24.04
+            parts: [cli desktop gpui tui, android, web]
             embed: android
             shared: true
           - name: linux-arm64
             os: ubuntu-24.04-arm
+            parts: [cli desktop gpui tui]
           # x86_64 Windows builds the release runner for
           # x86_64-pc-windows-gnullvm, with its link kit (#1644): `nsh
           # package` links it again with only the parts an app imports.
           - name: windows-x86_64
             os: windows-latest
+            parts: [cli desktop, gpui tui]
             gnullvm: true
           - name: windows-arm64
             os: windows-11-arm
+            parts: [cli desktop, gpui tui]
     uses: ./.github/workflows/release-dist.yml
     with:
       name: ${{ matrix.name }}
       runs-on: ${{ toJSON(matrix.os) }}
+      package-on: ${{ toJSON(matrix.package_os || matrix.os) }}
+      parts: ${{ needs.plan.outputs.parts == 'true' && toJSON(matrix.parts) || '[""]' }}
       ref: ${{ needs.plan.outputs.ref }}
       tag: ${{ needs.plan.outputs.tag }}
       nightly: ${{ needs.plan.outputs.nightly == 'true' }}
@@ -186,12 +248,12 @@ jobs:
   web:
     name: Web player
     needs: [plan, version, draft]
-    if: inputs.tag != '' && !inputs.from-run
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.build == 'true' && !inputs.from-run }}
     uses: ./.github/workflows/nsh-web-play.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
       tag: ${{ needs.plan.outputs.tag }}
-      upload: true
+      upload: ${{ inputs.tag != '' }}
     secrets: inherit
 
   # `from-run`: the archives of an earlier run of this workflow for the same
@@ -361,6 +423,10 @@ jobs:
           pattern: nsh-*
           path: assets
           merge-multiple: true
+
+      # The rehearsal's web player may be done by now: it is not a nightly's.
+      - name: Leave the web player out
+        run: rm -f assets/nsh-web-play.*
 
       - name: Check every platform's archive
         run: |
