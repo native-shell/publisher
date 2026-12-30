@@ -20,6 +20,10 @@ on:
         description: "With a tag: package and verify the crates, upload nothing"
         required: false
         type: boolean
+      from-run:
+        description: "With a tag: finish it from the archives an earlier run built (its id), building nothing"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -122,7 +126,7 @@ jobs:
     name: dist (${{ matrix.name }})
     needs: [plan, version, draft]
     # `draft` is skipped without a tag.
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.build == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.build == 'true' && !inputs.from-run }}
     strategy:
       # A release keeps the other platforms' builds when one fails, or its
       # upload does: "Re-run failed jobs" then repeats only that one.
@@ -182,7 +186,7 @@ jobs:
   web:
     name: Web player
     needs: [plan, version, draft]
-    if: inputs.tag != ''
+    if: inputs.tag != '' && !inputs.from-run
     uses: ./.github/workflows/nsh-web-play.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
@@ -190,12 +194,57 @@ jobs:
       upload: true
     secrets: inherit
 
+  # `from-run`: the archives of an earlier run of this workflow for the same
+  # tag that built every platform and failed after that. Artifacts are kept
+  # for 3 days.
+  collect:
+    name: Archives of an earlier run
+    needs: [plan, draft]
+    if: inputs.tag != '' && inputs.from-run
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 60
+    permissions:
+      actions: read
+    steps:
+      - name: Check the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.from-run }}
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '[.path, .display_title] | join(" ")' > run.txt
+          cat run.txt
+          grep -qxF ".github/workflows/nsh.yml NSH · $TAG" run.txt || {
+            echo "::error::run $RUN did not build $TAG"
+            exit 1
+          }
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          run-id: ${{ inputs.from-run }}
+          github-token: ${{ github.token }}
+          pattern: nsh-*
+          path: assets
+          merge-multiple: true
+
+      - name: Upload to the draft Release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+        run: |
+          (cd assets && sha256sum -c ./*.sha256)
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "::error::$TAG has no draft Release"
+            exit 1
+          fi
+          gh release upload "$TAG" assets/* --clobber
+
   # The draft holds every platform's archives by now: each build uploaded its
-  # own (release-dist.yml, nsh-web-play.yml). This checks that none is missing
+  # own (release-dist.yml, nsh-web-play.yml), or `collect` all. This checks that none is missing
   # and adds the files made from them.
   release:
     name: Release
-    needs: [plan, dist, web]
+    needs: [plan, dist, web, collect]
     if: ${{ !cancelled() && !failure() && inputs.tag != '' }}
     runs-on: ubuntu-latest
     environment: releases

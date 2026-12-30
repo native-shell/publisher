@@ -26,6 +26,12 @@ gh workflow run nsh.yml -R native-shell/publisher
 
 An NSH tag releases in this order inside `nsh.yml`: the draft Release in longbridge/nsh, then every platform's binaries into it, then the crates (`nsh-crates.yml`, called as a job), and last the release manager writes the notes and publishes the draft. Set `crates-dry-run` on a manual `nsh.yml` run to rehearse the whole order without uploading crates.
 
+If a run built every platform and failed after that, finish the release from its archives. This builds no platform; the archives are kept for 3 days:
+
+```sh
+gh workflow run nsh.yml -R native-shell/publisher -f tag=vX.Y.Z -f from-run=<run id>
+```
+
 If only the crates fail, retry them alone. This builds no platform, leaves the draft Release as it is and skips the crates already on crates.io:
 
 ```sh
