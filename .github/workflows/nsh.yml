@@ -204,40 +204,46 @@ jobs:
           - name: macos-arm64
             os: xcode-27
             package_os: macos-15
-            parts: [cli desktop gpui tui, ios, ios-embed]
+            # GitHub has few of these machines, and gives a job up when none is
+            # free: only what is built for the iOS and macOS 27 SDK takes one.
+            # The CLI and the hosts for GPUI and the terminal do not need it.
+            parts:
+              - { build: desktop ios-embed }
+              - { build: ios }
+              - { build: cli gpui tui, os: macos-26 }
             embed: ios
             ios_sdk: 27
           - name: macos-x86_64
             os: macos-15-intel
-            parts: [cli desktop gpui, ios tui]
+            parts: [{ build: cli desktop gpui }, { build: ios tui }]
             ios_sdk: 18
           # Ubuntu 24.04 has GTK 4.14 and Pango 1.52+, what the Linux runtime
           # needs; its binaries need glibc 2.39 and GTK 4.14 or newer where
           # they run.
           - name: linux-x86_64
             os: ubuntu-24.04
-            parts: [cli desktop gpui tui, android, web]
+            parts: [{ build: cli desktop gpui tui }, { build: android }, { build: web }]
             embed: android
             shared: true
           - name: linux-arm64
             os: ubuntu-24.04-arm
-            parts: [cli desktop gpui tui]
+            parts: [{ build: cli desktop gpui tui }]
           # x86_64 Windows builds the release runner for
           # x86_64-pc-windows-gnullvm, with its link kit (#1644): `nsh
           # package` links it again with only the parts an app imports.
           - name: windows-x86_64
             os: windows-latest
-            parts: [cli desktop, gpui tui]
+            parts: [{ build: cli desktop }, { build: gpui tui }]
             gnullvm: true
           - name: windows-arm64
             os: windows-11-arm
-            parts: [cli desktop, gpui tui]
+            parts: [{ build: cli desktop }, { build: gpui tui }]
     uses: ./.github/workflows/release-dist.yml
     with:
       name: ${{ matrix.name }}
       runs-on: ${{ toJSON(matrix.os) }}
       package-on: ${{ toJSON(matrix.package_os || matrix.os) }}
-      parts: ${{ needs.plan.outputs.parts == 'true' && toJSON(matrix.parts) || '[""]' }}
+      parts: ${{ needs.plan.outputs.parts == 'true' && toJSON(matrix.parts) || '[{"build":""}]' }}
       ref: ${{ needs.plan.outputs.ref }}
       tag: ${{ needs.plan.outputs.tag }}
       nightly: ${{ needs.plan.outputs.nightly == 'true' }}
