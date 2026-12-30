@@ -30,7 +30,7 @@ Each platform is built in parts on several machines at once and joined by a `pac
 
 The nightly and these runs also rehearse what only a stable release has: the release notes, the web player and every crate's package. Before tagging, check that the last nightly is green. If GitHub has no Mac for a job, `nsh-nightly-retry.yml` runs it again, for releases too.
 
-An NSH tag releases in this order inside `nsh.yml`: the draft Release in longbridge/nsh, then every platform's binaries into it, then the crates (`nsh-crates.yml`, called as a job), and last the release manager writes the notes and publishes the draft. Set `crates-dry-run` on a manual `nsh.yml` run to rehearse the whole order without uploading crates.
+An NSH tag releases in this order inside `nsh.yml`: the draft Release in longbridge/nsh, then every platform's binaries into it, then the crates (`nsh-crates.yml`, called as a job; their packages are verified beside the platform builds, before anything is uploaded), and last the release manager writes the notes and publishes the draft. Set `crates-dry-run` on a manual `nsh.yml` run to rehearse the whole order without uploading crates.
 
 If a run built every platform and failed after that, finish the release from its archives. This builds no platform; the archives are kept for 3 days:
 

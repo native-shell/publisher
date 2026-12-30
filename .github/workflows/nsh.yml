@@ -134,7 +134,7 @@ jobs:
 
   # What only a stable release has, tried every night and in a build only, so
   # that it does not fail for the first time on release day: its notes, the web player (`web`)
-  # and the crates' packages. The nightly itself does not wait for them; the
+  # and the crates' packages (`verify-crates`). The nightly itself does not wait for them; the
   # run is red when one fails.
   rehearse-notes:
     name: Rehearse the release notes
@@ -160,13 +160,16 @@ jobs:
           echo "$length characters since $previous"
           (( length > 0 && length < 125000 ))
 
-  rehearse-crates:
-    name: Rehearse the crates
+  # The crates' packages, built from the files they would upload. It takes
+  # about as long as a platform, so it runs beside them: a release's upload
+  # (`crates`) comes last and waits for nothing more. Every night too.
+  verify-crates:
+    name: Verify the crates
     needs: [plan, version]
-    if: needs.plan.outputs.build == 'true' && inputs.tag == ''
+    if: needs.plan.outputs.build == 'true'
     uses: ./.github/workflows/nsh-crates.yml
     with:
-      tag: ""
+      tag: ${{ needs.plan.outputs.tag }}
       ref: ${{ needs.plan.outputs.ref }}
       dry-run: true
 
@@ -360,13 +363,13 @@ jobs:
   # had not built yet (longbridge/nsh#6719).
   crates:
     name: Crates
-    needs: [plan, release]
-    if: ${{ !cancelled() && !failure() && inputs.tag != '' }}
+    needs: [plan, release, verify-crates]
+    if: ${{ !cancelled() && !failure() && inputs.tag != '' && inputs.crates-dry-run != true }}
     uses: ./.github/workflows/nsh-crates.yml
     with:
       tag: ${{ needs.plan.outputs.tag }}
       ref: ${{ needs.plan.outputs.ref }}
-      dry-run: ${{ inputs.crates-dry-run == true }}
+      verified: true
     secrets: inherit
 
   # longbridge/nsh dispatches a nightly when a stable release is published

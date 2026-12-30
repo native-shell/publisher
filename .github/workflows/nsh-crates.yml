@@ -33,6 +33,11 @@ on:
         required: false
         type: boolean
         default: false
+      verified:
+        description: "The packages of this commit are verified already, by a dry run in the same run: only upload"
+        required: false
+        type: boolean
+        default: false
     secrets:
       CARGO_REGISTRY_TOKEN:
         required: false
@@ -42,7 +47,7 @@ permissions:
 
 concurrency:
   # A rehearsal uploads nothing: a release does not wait for it.
-  group: release-crate${{ inputs.dry-run && '-dry-run' || '' }}
+  group: release-crate${{ inputs.dry-run && format('-dry-run-{0}', inputs.tag || inputs.ref) || '' }}
   cancel-in-progress: false
 
 defaults:
@@ -66,6 +71,7 @@ jobs:
   verify:
     name: Verify the packages
     needs: version
+    if: ${{ !inputs.verified }}
     # 24.04 has GTK 4.14 and Pango 1.52+, what `nsh-platform-linux` needs to
     # build.
     runs-on: ubuntu-24.04
@@ -179,7 +185,8 @@ jobs:
   publish:
     name: Publish to crates.io
     needs: [version, verify]
-    if: ${{ !inputs.dry-run }}
+    # `verify` is skipped when the caller did it.
+    if: ${{ !cancelled() && !failure() && needs.version.result == 'success' && !inputs.dry-run }}
     runs-on: ubuntu-24.04
     environment: crates-io
     env:
