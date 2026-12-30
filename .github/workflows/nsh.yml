@@ -215,7 +215,7 @@ jobs:
             ios_sdk: 27
           - name: macos-x86_64
             os: macos-15-intel
-            parts: [{ build: cli desktop gpui }, { build: ios tui }]
+            parts: [{ build: cli desktop tui }, { build: ios gpui }]
             ios_sdk: 18
           # Ubuntu 24.04 has GTK 4.14 and Pango 1.52+, what the Linux runtime
           # needs; its binaries need glibc 2.39 and GTK 4.14 or newer where
