@@ -22,6 +22,7 @@ on:
   workflow_call:
     inputs:
       tag:
+        description: "Tag to publish; empty with `ref` and `dry-run`: try every package of a commit, released or not (the nightly)"
         required: true
         type: string
       ref:
@@ -29,6 +30,11 @@ on:
         required: false
         type: string
       dry-run:
+        required: false
+        type: boolean
+        default: false
+      verified:
+        description: "The packages of this commit are verified already, by a dry run in the same run: only upload"
         required: false
         type: boolean
         default: false
@@ -40,7 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-crate
+  # A rehearsal uploads nothing: a release does not wait for it.
+  group: release-crate${{ inputs.dry-run && format('-dry-run-{0}', inputs.tag || inputs.ref) || '' }}
   cancel-in-progress: false
 
 defaults:
@@ -64,6 +71,7 @@ jobs:
   verify:
     name: Verify the packages
     needs: version
+    if: ${{ !inputs.verified }}
     # 24.04 has GTK 4.14 and Pango 1.52+, what `nsh-platform-linux` needs to
     # build.
     runs-on: ubuntu-24.04
@@ -79,7 +87,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/tmp"
           echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
-          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          echo "VERSION=${{ needs.version.outputs.version }}" >> "$GITHUB_ENV"
 
       # QuickJS is C (bindgen needs libclang); `nsh-platform-linux` links
       # GTK 4, Pango and WebKitGTK 6.0; `nsh-platform-gpui` GPUI's X11 /
@@ -111,6 +119,8 @@ jobs:
           names=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.publish != []) | .name')
           for name in $names; do
+            # Without a tag, a rehearsal: every package, released or not.
+            if [[ -z "$TAG" ]]; then printf -- '-p %s ' "$name"; continue; fi
             status=$(curl -s -o /dev/null -w '%{http_code}' \
               -A "nsh release (https://github.com/longbridge/nsh)" \
               "https://crates.io/api/v1/crates/$name/$VERSION")
@@ -175,7 +185,8 @@ jobs:
   publish:
     name: Publish to crates.io
     needs: [version, verify]
-    if: ${{ !inputs.dry-run }}
+    # `verify` is skipped when the caller did it.
+    if: ${{ !cancelled() && !failure() && needs.version.result == 'success' && !inputs.dry-run }}
     runs-on: ubuntu-24.04
     environment: crates-io
     env:
@@ -189,7 +200,7 @@ jobs:
           ref: ${{ needs.version.outputs.sha }}
 
       - name: Set up the environment
-        run: echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+        run: echo "VERSION=${{ needs.version.outputs.version }}" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

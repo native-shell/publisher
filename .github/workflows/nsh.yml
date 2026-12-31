@@ -1,6 +1,6 @@
 name: NSH · Release nightly or stable
 # `NSH · nightly` is what nsh-nightly-retry.yml looks for.
-run-name: NSH · ${{ inputs.tag || ((github.event_name == 'schedule' || inputs.nightly) && 'nightly') || 'build only' }}
+run-name: NSH · ${{ inputs.tag || ((github.event_name == 'schedule' || inputs.nightly) && 'nightly') || format('build only {0}', inputs.ref) }}
 
 on:
   schedule:
@@ -16,16 +16,24 @@ on:
         description: "Publish the latest main as the nightly release"
         required: false
         type: boolean
+      ref:
+        description: "Without a tag or nightly: the longbridge/nsh branch or commit to build, publishing nothing (default: main)"
+        required: false
+        type: string
       crates-dry-run:
         description: "With a tag: package and verify the crates, upload nothing"
         required: false
         type: boolean
+      from-run:
+        description: "With a tag: finish it from the archives an earlier run built (its id), building nothing"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: nsh-dist-${{ inputs.tag || 'nightly' }}
+  group: nsh-dist-${{ inputs.tag || inputs.ref || 'nightly' }}
   cancel-in-progress: false
 
 defaults:
@@ -45,16 +53,28 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       tag: ${{ env.TAG }}
       nightly: ${{ env.NIGHTLY }}
+      parts: ${{ steps.plan.outputs.parts }}
     steps:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
         run: |
+          if [[ -n "$REF" && ( -n "$TAG" || "$NIGHTLY" == true ) ]]; then
+            echo "::error::ref is for a build only: a release builds its tag, a nightly main"
+            exit 1
+          fi
           if [[ -n "$TAG" ]]; then
             [[ "$NIGHTLY" != true && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             gh api "repos/$GH_REPO/git/ref/tags/$TAG" > /dev/null
           fi
-          sha=$(gh api "repos/$GH_REPO/commits/${TAG:-main}" --jq .sha)
+          sha=$(gh api "repos/$GH_REPO/commits/${TAG:-${REF:-main}}" --jq .sha)
+          # `cargo xtask dist --part` is newer than 0.12.0: an older source
+          # builds each platform whole.
+          parts=false
+          xtask=$(gh api "repos/$GH_REPO/contents/crates/xtask/src/main.rs?ref=$sha" -H "Accept: application/vnd.github.raw")
+          if grep -q 'dist::Part' <<< "$xtask"; then parts=true; fi
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
           build=true
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             nightly=$(gh api "repos/$GH_REPO/commits/nightly" --jq .sha 2>/dev/null || true)
@@ -73,12 +93,101 @@ jobs:
       ref: ${{ needs.plan.outputs.ref }}
       tag: ${{ needs.plan.outputs.tag }}
 
-  dist:
-    name: dist (${{ matrix.name }})
+  # The draft Release comes before the builds, so what GitHub refuses about it
+  # fails in the first minute and not after hours of compiling, and each
+  # platform's archives go into it as soon as they are built. It is titled
+  # "(building)" until the `release` job finds it complete. A rerun keeps the
+  # draft, with the notes someone may have written.
+  draft:
+    name: Draft
+    needs: [plan, version]
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Create the draft Release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+        run: |
+          if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> error.txt); then
+            cat error.txt
+            grep -qx "release not found" error.txt
+          fi
+          case "$draft" in
+            true)
+              echo "Keeping the draft of $TAG"
+              exit 0
+              ;;
+            false)
+              echo "::error::$TAG is published already"
+              exit 1
+              ;;
+          esac
+          .github/scripts/release-notes.sh "$TAG" > notes.md
+          wc -m notes.md
+          gh release create "$TAG" --verify-tag --draft --title "nsh $TAG (building)" --notes-file notes.md
+
+  # What only a stable release has, tried every night and in a build only, so
+  # that it does not fail for the first time on release day: its notes, the web player (`web`)
+  # and the crates' packages (`verify-crates`). The nightly itself does not wait for them; the
+  # run is red when one fails.
+  rehearse-notes:
+    name: Rehearse the release notes
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && inputs.tag == ''
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # GitHub generates notes only for a token that may write releases.
+      - name: Generate the notes since the last release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+          SHA: ${{ needs.plan.outputs.ref }}
+        run: |
+          previous=$(gh release view --json tagName --jq .tagName)
+          .github/scripts/release-notes.sh rehearsal "$SHA" "$previous" > notes.md
+          length=$(wc -m < notes.md)
+          echo "$length characters since $previous"
+          (( length > 0 && length < 125000 ))
+
+  # The crates' packages, built from the files they would upload. It takes
+  # about as long as a platform, so it runs beside them: a release's upload
+  # (`crates`) comes last and waits for nothing more. Every night too.
+  verify-crates:
+    name: Verify the crates
     needs: [plan, version]
     if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/nsh-crates.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+      ref: ${{ needs.plan.outputs.ref }}
+      dry-run: true
+
+  # Each platform is built in `parts` on as many machines at once, one line
+  # per machine, and joined after that (release-dist.yml): its ~15 executables
+  # are linked one after the other, and took one Mac 3.5 hours. The parts are
+  # balanced by v0.12.0's times (longbridge/nsh-docs, dev/release-builds.md).
+  # This organization runs 5 macOS jobs at once: the two Macs take all 5.
+  dist:
+    name: dist (${{ matrix.name }})
+    needs: [plan, version, draft]
+    # `draft` is skipped without a tag.
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.build == 'true' && !inputs.from-run }}
     strategy:
-      fail-fast: true
+      # A release keeps the other platforms' builds when one fails, or its
+      # upload does: "Re-run failed jobs" then repeats only that one. A build
+      # only tells what is wrong on every platform. A nightly has another.
+      fail-fast: ${{ needs.plan.outputs.nightly == 'true' }}
       matrix:
         include:
           # The iOS runtimes need Xcode, and are built for the simulator and
@@ -94,32 +203,47 @@ jobs:
           # x86_64 Windows' below.
           - name: macos-arm64
             os: xcode-27
+            package_os: macos-15
+            # GitHub has few of these machines, and gives a job up when none is
+            # free: only what is built for the iOS and macOS 27 SDK takes one.
+            # The CLI and the hosts for GPUI and the terminal do not need it.
+            parts:
+              - { build: desktop ios-embed }
+              - { build: ios }
+              - { build: cli gpui tui, os: macos-26 }
             embed: ios
             ios_sdk: 27
           - name: macos-x86_64
             os: macos-15-intel
+            parts: [{ build: cli desktop tui }, { build: ios gpui }]
             ios_sdk: 18
           # Ubuntu 24.04 has GTK 4.14 and Pango 1.52+, what the Linux runtime
           # needs; its binaries need glibc 2.39 and GTK 4.14 or newer where
           # they run.
           - name: linux-x86_64
             os: ubuntu-24.04
+            parts: [{ build: cli desktop gpui tui }, { build: android }, { build: web }]
             embed: android
             shared: true
           - name: linux-arm64
             os: ubuntu-24.04-arm
+            parts: [{ build: cli desktop gpui tui }]
           # x86_64 Windows builds the release runner for
           # x86_64-pc-windows-gnullvm, with its link kit (#1644): `nsh
           # package` links it again with only the parts an app imports.
           - name: windows-x86_64
             os: windows-latest
+            parts: [{ build: cli desktop }, { build: gpui tui }]
             gnullvm: true
           - name: windows-arm64
             os: windows-11-arm
+            parts: [{ build: cli desktop }, { build: gpui tui }]
     uses: ./.github/workflows/release-dist.yml
     with:
       name: ${{ matrix.name }}
       runs-on: ${{ toJSON(matrix.os) }}
+      package-on: ${{ toJSON(matrix.package_os || matrix.os) }}
+      parts: ${{ needs.plan.outputs.parts == 'true' && toJSON(matrix.parts) || '[{"build":""}]' }}
       ref: ${{ needs.plan.outputs.ref }}
       tag: ${{ needs.plan.outputs.tag }}
       nightly: ${{ needs.plan.outputs.nightly == 'true' }}
@@ -127,21 +251,73 @@ jobs:
       ios_sdk: ${{ format('{0}', matrix.ios_sdk) }}
       shared: ${{ matrix.shared == true }}
       gnullvm: ${{ matrix.gnullvm == true }}
+    secrets: inherit
 
   # A stable release's WebAssembly player, published with it so nsh.dev's
   # page of this version never builds it again (nsh-website.yml).
   web:
     name: Web player
-    needs: [plan, version]
-    if: inputs.tag != ''
+    needs: [plan, version, draft]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.build == 'true' && !inputs.from-run }}
     uses: ./.github/workflows/nsh-web-play.yml
     with:
       ref: ${{ needs.plan.outputs.ref }}
+      tag: ${{ needs.plan.outputs.tag }}
+      upload: ${{ inputs.tag != '' }}
+    secrets: inherit
 
+  # `from-run`: the archives of an earlier run of this workflow for the same
+  # tag that built every platform and failed after that. Artifacts are kept
+  # for 3 days.
+  collect:
+    name: Archives of an earlier run
+    needs: [plan, draft]
+    if: inputs.tag != '' && inputs.from-run
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 60
+    permissions:
+      actions: read
+    steps:
+      - name: Check the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.from-run }}
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '[.path, .display_title] | join(" ")' > run.txt
+          cat run.txt
+          grep -qxF ".github/workflows/nsh.yml NSH · $TAG" run.txt || {
+            echo "::error::run $RUN did not build $TAG"
+            exit 1
+          }
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          run-id: ${{ inputs.from-run }}
+          github-token: ${{ github.token }}
+          pattern: nsh-*
+          path: assets
+          merge-multiple: true
+
+      - name: Upload to the draft Release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+        run: |
+          (cd assets && sha256sum -c ./*.sha256)
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "::error::$TAG has no draft Release"
+            exit 1
+          fi
+          gh release upload "$TAG" assets/* --clobber
+
+  # The draft holds every platform's archives by now: each build uploaded its
+  # own (release-dist.yml, nsh-web-play.yml), or `collect` all. This checks that none is missing
+  # and adds the files made from them.
   release:
     name: Release
-    needs: [plan, dist, web]
-    if: inputs.tag != ''
+    needs: [plan, dist, web, collect]
+    if: ${{ !cancelled() && !failure() && inputs.tag != '' }}
     runs-on: ubuntu-latest
     environment: releases
     steps:
@@ -151,70 +327,56 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.ref }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: nsh-*
-          path: assets
-          merge-multiple: true
-
-      - name: Check every platform's archive
+      - name: Check the draft's archives
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
         run: |
-          for platform in macos-arm64 macos-x86_64 linux-x86_64 linux-arm64 windows-x86_64 windows-arm64; do
-            # One of the two exists; under `pipefail` an `ls` of both fails.
-            [[ -e assets/nsh-$platform.tar.gz || -e assets/nsh-$platform.zip ]] || {
-              echo "::error::nsh-$platform is missing"
-              exit 1
-            }
-          done
-          [[ -e assets/nsh-web-play.tar.gz ]] || {
-            echo "::error::nsh-web-play is missing"
+          gh release view "$TAG" --json isDraft,assets > release.json
+          if [[ "$(jq .isDraft release.json)" != true ]]; then
+            echo "::error::$TAG is published already"
             exit 1
-          }
+          fi
+          for asset in nsh-{macos,linux}-{arm64,x86_64}.tar.gz nsh-windows-{arm64,x86_64}.zip nsh-web-play.tar.gz; do
+            for name in "$asset" "$asset.sha256"; do
+              jq -e --arg name "$name" 'any(.assets[]; .name == $name)' release.json > /dev/null || {
+                echo "::error::$name is missing"
+                exit 1
+              }
+            done
+          done
 
       # The installers go with the archives they download, and Scoop installs
       # from the manifest attached to the latest release:
       # `scoop install https://github.com/<repo>/releases/latest/download/nsh.json`.
       - name: Add the installers and the Scoop manifest
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
         run: |
+          mkdir assets
           cp website/public/install.sh website/public/install.ps1 assets/
-          read -r hash _ < assets/nsh-windows-x86_64.zip.sha256
+          gh release download "$TAG" --pattern nsh-windows-x86_64.zip.sha256
+          read -r hash _ < nsh-windows-x86_64.zip.sha256
           # shellcheck disable=SC2016 # envsubst's list of variables
           NSH_VERSION="${TAG#v}" NSH_HASH="$hash" NSH_REPO="$GH_REPO" \
             envsubst '$NSH_VERSION $NSH_HASH $NSH_REPO' < .github/packages/nsh.json > assets/nsh.json
           cat assets/nsh.json
+          gh release upload "$TAG" assets/* --clobber
+          # Complete: drop the "(building)" of the `draft` job.
+          gh release edit "$TAG" --title "nsh $TAG"
 
-      # Created only after every platform has built; a draft until it is
-      # published by hand. A rerun replaces the draft's files.
-      - name: Create the draft Release
-        env:
-          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
-        run: |
-          if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> error.txt); then
-            cat error.txt
-            grep -qx "release not found" error.txt
-          fi
-          case "$draft" in
-            true) gh release upload "$TAG" assets/* --clobber ;;
-            false)
-              echo "::error::$TAG is published already"
-              exit 1
-              ;;
-            *) gh release create "$TAG" assets/* --verify-tag --draft --title "nsh $TAG" --generate-notes ;;
-          esac
-
-  # Release order: binaries → draft Release (above) → crates.io (here) →
+  # Release order: draft Release → binaries into it (above) → crates.io (here) →
   # the release manager writes the notes and publishes the draft by hand.
   # Publishing crates first let a version reach crates.io that the release
   # had not built yet (longbridge/nsh#6719).
   crates:
     name: Crates
-    needs: [plan, release]
-    if: inputs.tag != ''
+    needs: [plan, release, verify-crates]
+    if: ${{ !cancelled() && !failure() && inputs.tag != '' && inputs.crates-dry-run != true }}
     uses: ./.github/workflows/nsh-crates.yml
     with:
       tag: ${{ needs.plan.outputs.tag }}
       ref: ${{ needs.plan.outputs.ref }}
-      dry-run: ${{ inputs.crates-dry-run == true }}
+      verified: true
     secrets: inherit
 
   # longbridge/nsh dispatches a nightly when a stable release is published
@@ -261,7 +423,8 @@ jobs:
   nightly:
     name: Nightly
     needs: [plan, dist]
-    if: github.event_name == 'schedule' || inputs.nightly
+    # `draft`, which `dist` needs, is skipped here: ask for `dist` itself.
+    if: ${{ !cancelled() && needs.dist.result == 'success' && (github.event_name == 'schedule' || inputs.nightly) }}
     runs-on: ubuntu-latest
     environment: releases
     steps:
@@ -270,6 +433,10 @@ jobs:
           pattern: nsh-*
           path: assets
           merge-multiple: true
+
+      # The rehearsal's web player may be done by now: it is not a nightly's.
+      - name: Leave the web player out
+        run: rm -f assets/nsh-web-play.*
 
       - name: Check every platform's archive
         run: |

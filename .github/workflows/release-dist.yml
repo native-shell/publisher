@@ -16,6 +16,14 @@ on:
         description: The runner, as JSON (a label or a list of labels).
         required: true
         type: string
+      package-on:
+        description: The runner that packages the parts, as JSON (`runs-on`).
+        required: true
+        type: string
+      parts:
+        description: What each machine builds, a JSON list of `build` (parts of `cargo xtask dist` separated by spaces; empty for the whole distribution) and optionally `os` (its runner, else `runs-on`).
+        required: true
+        type: string
       ref:
         description: What to build (`Plan`'s ref).
         required: true
@@ -64,8 +72,13 @@ env:
 
 jobs:
   build:
-    name: build
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    name: build (${{ matrix.part.build || 'all' }})
+    strategy:
+      # As nsh.yml's `dist`.
+      fail-fast: ${{ inputs.nightly }}
+      matrix:
+        part: ${{ fromJSON(inputs.parts) }}
+    runs-on: ${{ matrix.part.os || fromJSON(inputs.runs-on) }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -88,8 +101,9 @@ jobs:
             exit 1
           fi
 
+      # A part with a runner of its own needs no particular SDK.
       - name: Check the Apple SDKs
-        if: inputs.ios_sdk
+        if: inputs.ios_sdk && !matrix.part.os
         run: |
           xcodebuild -version
           # Catalyst uses the macOS SDK's iOSSupport. Check all three before
@@ -121,7 +135,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/tmp"
           echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
-          echo "ARCHIVE=nsh-${{ inputs.name }}" >> "$GITHUB_ENV"
 
       - name: Set up Windows
         if: runner.os == 'Windows'
@@ -323,13 +336,68 @@ jobs:
           NSH_CHANNEL: ${{ env.NIGHTLY == 'true' && 'nightly' || 'stable' }}
           NSH_DIST_NO_ANDROID: ${{ !inputs.shared && '1' || '' }}
           NSH_DIST_NO_WEB: ${{ !inputs.shared && '1' || '' }}
+          PARTS: ${{ matrix.part.build }}
         # `--locked` for xtask's own run, which resolves the main workspace;
         # xtask's builds pass it on themselves (crates/xtask/src/cargo.rs).
-        run: cargo --locked xtask dist -v
+        run: |
+          args=()
+          for part in $PARTS; do args+=(--part "$part"); done
+          # An old bash (macOS) takes an empty array for an unset variable.
+          cargo --locked xtask dist -v ${args[@]+"${args[@]}"}
 
       - name: Check the iOS runtime build versions
-        if: inputs.ios_sdk
+        if: inputs.ios_sdk && (matrix.part.build == '' || contains(format(' {0} ', matrix.part.build), ' ios '))
         run: python3 .github/ci/ios-build-versions.py dist/nsh/runtime/ios ${{ inputs.ios_sdk }} ${{ inputs.embed == 'ios' && 'devices' || 'simulator' }}
+
+      # In a tar: an artifact keeps neither symlinks nor modes.
+      - name: Pack the parts
+        # A relative path: Git for Windows' tar takes the `D:` of an absolute
+        # one for a host.
+        run: tar -cf part.tar -C dist nsh
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: part-${{ inputs.name }}-${{ strategy.job-index }}
+          path: part.tar
+          if-no-files-found: error
+          compression-level: 1
+          # Kept to re-run a job after them.
+          retention-days: 3
+
+  # Joins the parts into the distribution a single machine would have built,
+  # tries it and makes the release's archives.
+  package:
+    name: package
+    needs: build
+    runs-on: ${{ fromJSON(inputs.package-on) }}
+    timeout-minutes: 60
+    env:
+      ARCHIVE: nsh-${{ inputs.name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: longbridge/nsh
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: part-${{ inputs.name }}-*
+          path: parts
+
+      - name: Join the parts
+        run: |
+          # No file is in two parts: one that is would be whichever came last.
+          for part in parts/*/part.tar; do tar -tf "$part"; done | { grep -v '/$' || true; } | sort | uniq -d > twice.txt
+          if [[ -s twice.txt ]]; then
+            cat twice.txt
+            echo "::error::these files are in more than one part"
+            exit 1
+          fi
+          mkdir -p dist
+          for part in parts/*/part.tar; do tar -xf "$part" -C dist; done
+          rm -rf parts
+          find dist/nsh -type f | sort
 
       # The packaged CLI makes and bundles a new app.
       - name: Smoke test
@@ -406,3 +474,29 @@ jobs:
           # across platforms, and the organization's artifact storage is
           # shared, so keep it only long enough to re-run a failed job.
           retention-days: 3
+
+  # Apart from the build, which runs the source's code without a credential.
+  upload:
+    name: Upload to the draft
+    needs: package
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    environment: releases
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nsh-${{ inputs.name }}
+          path: assets
+
+      - name: Upload to the draft Release
+        env:
+          GH_TOKEN: ${{ secrets.LONGBRIDGE_RELEASE_TOKEN }}
+          GH_REPO: longbridge/nsh
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "::error::$TAG has no draft Release"
+            exit 1
+          fi
+          gh release upload "$TAG" assets/* --clobber

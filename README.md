@@ -14,7 +14,7 @@ Release builds run on GitHub-hosted runners in this repository. Source tags belo
 | `release-gpui-shell.yml` | longbridge/gpui-kit | GPUI Shell binaries for macOS (arm64 and x86_64), Linux and Windows, checksums and installer in the GPUI Kit release |
 | `gpui-fast.yml` | longbridge/gpui-fast | crates.io after release validation |
 
-Pushing a version tag to a source repository dispatches its workflow here. NSH tags dispatch both distribution and crate publication. All six platform builds must succeed before the stable draft is created in longbridge/nsh. Publish that draft there to refresh nightly and update the Homebrew tap: the source repository dispatches `nsh.yml` with `nightly`, which also runs `nsh-homebrew.yml`. To retry the tap alone, run `gh workflow run nsh-homebrew.yml -R native-shell/publisher -f tag=vX.Y.Z`. Publisher independently checks longbridge/nsh main every day at 18:30 UTC (02:30 the next day in Singapore). It builds a nightly whenever the current nightly tag points to a different commit or is absent.
+Pushing a version tag to a source repository dispatches its workflow here. NSH tags dispatch both distribution and crate publication. The stable draft is created in longbridge/nsh before the builds, and each platform's archives go into it as they are built. It is titled "(building)" until all of them are there: do not publish it before. Publish that draft there to refresh nightly and update the Homebrew tap: the source repository dispatches `nsh.yml` with `nightly`, which also runs `nsh-homebrew.yml`. To retry the tap alone, run `gh workflow run nsh-homebrew.yml -R native-shell/publisher -f tag=vX.Y.Z`. Publisher independently checks longbridge/nsh main every day at 18:30 UTC (02:30 the next day in Singapore). It builds a nightly whenever the current nightly tag points to a different commit or is absent.
 
 nsh.dev never builds a release's WebAssembly player: it unpacks the `nsh-web-play.tar.gz` published with the release, so a site change only rebuilds pages. To attach the player to a release that lacks it, run `gh workflow run nsh-web-play.yml -R native-shell/publisher -f tag=vX.Y.Z -f upload=true`.
 
@@ -24,7 +24,19 @@ To build NSH main and inspect the artifacts without publishing, run:
 gh workflow run nsh.yml -R native-shell/publisher
 ```
 
-An NSH tag releases in this order inside `nsh.yml`: every platform's binaries, then the draft Release with them in longbridge/nsh, then the crates (`nsh-crates.yml`, called as a job), and last the release manager writes the notes and publishes the draft. Set `crates-dry-run` on a manual `nsh.yml` run to rehearse the whole order without uploading crates.
+To try a change to how the distribution is built, name a branch or commit of longbridge/nsh with `-f ref=<branch>`, and a branch of this repository with `--ref <branch>`. Nothing is published.
+
+Each platform is built in parts on several machines at once and joined by a `package` job (`release-dist.yml`); the `parts` of `nsh.yml`'s matrix say which machine builds what. A source older than `cargo xtask dist --part` (0.12.0 and before) is built whole.
+
+The nightly and these runs also rehearse what only a stable release has: the release notes, the web player and every crate's package. Before tagging, check that the last nightly is green. If GitHub has no Mac for a job, `nsh-nightly-retry.yml` runs it again, for releases too.
+
+An NSH tag releases in this order inside `nsh.yml`: the draft Release in longbridge/nsh, then every platform's binaries into it, then the crates (`nsh-crates.yml`, called as a job; their packages are verified beside the platform builds, before anything is uploaded), and last the release manager writes the notes and publishes the draft. Set `crates-dry-run` on a manual `nsh.yml` run to rehearse the whole order without uploading crates.
+
+If a run built every platform and failed after that, finish the release from its archives. This builds no platform; the archives are kept for 3 days:
+
+```sh
+gh workflow run nsh.yml -R native-shell/publisher -f tag=vX.Y.Z -f from-run=<run id>
+```
 
 If only the crates fail, retry them alone. This builds no platform, leaves the draft Release as it is and skips the crates already on crates.io:
 
