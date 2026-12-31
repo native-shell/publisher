@@ -1,10 +1,9 @@
-name: NSH · Retry a nightly that got no runner
+name: NSH · Retry a run that got no runner
 
 # GitHub sometimes has no Apple silicon runner for a job: it gives up after 15
 # minutes ("The job was not acquired by Runner of type hosted even after
-# multiple attempts"), and the nightly is not published although every other
-# platform built. Run those jobs again. A run with a job that did fail is
-# left alone, and so is a stable release, which is retried by hand.
+# multiple attempts"), and the nightly or the release stops although everything else
+# built. Run those jobs again. A run with a job that did fail is left alone.
 
 on:
   workflow_run:
@@ -19,7 +18,8 @@ jobs:
     # A run somebody cancelled concludes `cancelled`, not `failure`.
     if: >-
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.display_title == 'NSH · nightly' &&
+      (github.event.workflow_run.display_title == 'NSH · nightly' ||
+      startsWith(github.event.workflow_run.display_title, 'NSH · v')) &&
       github.event.workflow_run.run_attempt < 5
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -29,13 +29,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN: ${{ github.event.workflow_run.id }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
         run: |
           # A rerun builds its own commit again: with a newer nightly under
-          # way or published, it would put an older one in its place.
+          # way or published, it would put an older one in its place. A newer
+          # run of the same tag finishes that release.
           newer=$(gh run list --workflow nsh.yml --limit 50 --json databaseId,displayTitle \
-            --jq "[.[] | select(.databaseId > $RUN and .displayTitle == \"NSH · nightly\")] | length")
+            --jq "[.[] | select(.databaseId > $RUN and .displayTitle == \"$TITLE\")] | length")
           if (( newer > 0 )); then
-            echo "::notice::A newer nightly run exists; not retrying $RUN."
+            echo "::notice::A newer run of $TITLE exists; not retrying $RUN."
             exit 0
           fi
 
