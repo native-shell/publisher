@@ -314,6 +314,12 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_WEB_LTO: fat
           CARGO_PROFILE_WEB_CODEGEN_UNITS: "1"
+          # Ubuntu's GCC marks every target of an indirect jump for Intel CET
+          # (`endbr64`). The linker drops the mark from a program with a Rust
+          # object in it, so Linux never turns CET on for ours, and QuickJS
+          # runs one more instruction per opcode for nothing. The compiler's
+          # other hardening (stack protector, stack clash, fortify) stays.
+          CFLAGS_x86_64_unknown_linux_gnu: -fcf-protection=none
           NSH_CHANNEL: ${{ env.NIGHTLY == 'true' && 'nightly' || 'stable' }}
           NSH_DIST_NO_ANDROID: ${{ !inputs.shared && '1' || '' }}
           NSH_DIST_NO_WEB: ${{ !inputs.shared && '1' || '' }}
